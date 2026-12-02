@@ -88,7 +88,7 @@ Todoist（5，需 `TODOIST_API_TOKEN` ∧ forced personal）：
 ### Skills (skills/)
 - `save-memory.md` - `/save-memory` 指令，分析對話並儲存記憶
 - `load-memory.md` - `/load-memory` 指令，載入專案記憶上下文
-- `session-close/SKILL.md` - `/session-close` 指令，先檢查本 session 待辦、有就列提醒問要不要關（`/session-close 關` 跳過檢查），確認後寫 Claude Code／Codex 共用的本地結束記號，背景抽取追上後收尾
+- `session-close/SKILL.md` - `/session-close` 指令，先檢查本 session 待辦、有就列提醒問要不要關（`/session-close 關` 跳過檢查；Codex 端入口為 `$session-close`），確認後寫 Claude Code／Codex 共用的本地結束記號，背景抽取追上後收尾
 
 ### Hooks (hooks/)
 - `session-end.json` - Session 結束提醒儲存記憶
