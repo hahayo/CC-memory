@@ -4,9 +4,8 @@
 refuse() { printf '{"written":false,"reason":"%s"}\n' "$1"; exit 0; }
 [[ -n "${CC_MEMORY_CAPTURE_CHILD:-}" ]] && refuse capture-child
 export LC_ALL=C.UTF-8
-here="${BASH_SOURCE[0]%/*}"
-[[ "$here" == "${BASH_SOURCE[0]}" ]] && here='.'  # started as `bash session-close.sh` from this directory
-source "$here/capture-common.sh" 2>/dev/null || refuse helper-missing
+# No fallback to the current directory: a bare `bash session-close.sh` must not source a look-alike helper from the cwd.
+source "${BASH_SOURCE[0]%/*}/capture-common.sh" 2>/dev/null || refuse helper-missing
 command -v node >/dev/null 2>&1 || refuse node-missing
 umask 077
 payload="$(cat 2>/dev/null)"

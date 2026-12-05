@@ -177,14 +177,15 @@ describe('local session close command', () => {
     } finally { chmodSync(c.spoolRoot, 0o700); }
   });
 
-  it('prints a receipt when started by bare file name from the hooks directory', () => {
+  it('refuses with a receipt, and sources nothing from the cwd, when started by bare file name', () => {
     const c = closeCase();
     const file = join(c.root, 'payload.json'); writeFileSync(file, JSON.stringify(c.payload));
     const fd = openSync(file, 'r');
     try {
       const result = spawnSync('bash', ['session-close.sh'], { cwd: dirname(script), encoding: 'utf8', timeout: 5000, stdio: [fd, 'pipe', 'pipe'],
         env: { PATH, HOME: c.root, CC_MEMORY_CAPTURE_CHILD: '', CC_MEMORY_SPOOL_DIR: c.spoolRoot, CLAUDE_CODE_SESSION_ID: 'sess-1' } });
-      expect(receipt(result)).toEqual({ written: true, project_id: 'demo', session_id: 'sess-1' });
+      expect(receipt(result)).toEqual({ written: false, reason: 'helper-missing' });
+      expect(existsSync(c.spoolRoot)).toBe(false);
     } finally { closeSync(fd); }
   });
 
