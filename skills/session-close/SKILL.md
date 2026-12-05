@@ -46,7 +46,7 @@ description: 使用者要求 /session-close、結束本次工作階段時，先�
 3. 腳本只追加抽取邊界及寫入結束記號；不連資料庫、不呼叫模型、不啟動服務。沿用既有 Stop（回合結束）掛鉤喚醒採集。
 4. 讀腳本的回執，照回執回報。腳本固定在標準輸出印一行 JSON，結束碼永遠是 0，所以只看回執、不看結束碼，也不去翻 spool 目錄的檔案猜：
    - `{"written":true,…}`：回報「已排入收尾，背景抽取追上後執行」，並列出回執裡的 `session_id` 與 `project_id`。
-   - `{"written":false,"reason":…}`：回報「未排入」和原因。原因對照：`no-session-env` 環境沒有對話編號；`session-mismatch` 給的編號不是目前這場對話；`transcript-mismatch` 對話檔檔名和編號對不上；`transcript-missing` 對話檔不存在；`project-excluded` 個人專案或解析不出專案，本來就不收；`project-mismatch` 這場對話沒在這個專案留過紀錄（把回執的 `expected_projects` 一併告訴使用者）；`capture-child` 這是採集子程序；其他代碼照原文回報。
+   - `{"written":false,"reason":…}`：回報「未排入」和原因。原因對照：`no-session-env` 環境沒有對話編號；`session-env-conflict` 環境裡同時有兩個不同的對話編號（例：從另一個代理的 shell 裡啟動的），分不出哪個是目前這場；`session-mismatch` 給的編號不是目前這場對話；`transcript-mismatch` 對話檔檔名和編號對不上，或對話檔不是一般檔案；`transcript-missing` 對話檔不存在；`project-excluded` 個人專案或解析不出專案，本來就不收；`project-mismatch` 這場對話沒在這個專案留過紀錄（把回執的 `expected_projects` 一併告訴使用者）；`capture-child` 這是採集子程序；其他代碼照原文回報。
    - 沒有回執，或回執不是 JSON：回報「無法確認本次是否排入」。
    - **被拒絕後不得換一組值再跑**（例：換別的 `cwd`、別的編號）。照實回報，讓使用者決定；沒排入的對話安靜一段時間後仍會由背景自動收尾。
    - 不宣稱摘要已完成。

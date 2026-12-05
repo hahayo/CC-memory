@@ -1,4 +1,4 @@
-import { openSync, closeSync, mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, openSync, closeSync, mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
@@ -69,7 +69,7 @@ describe('local session close command', () => {
 
   it.each([
     ['no-session-env', {}],
-    ['session-mismatch', { CLAUDE_CODE_SESSION_ID: 'another-session', CODEX_THREAD_ID: 'yet-another' }],
+    ['session-mismatch', { CLAUDE_CODE_SESSION_ID: 'another-session' }],
   ])('refuses with %s when the caller session is not the payload session', (reason, env) => {
     const c = closeCase();
     expect(receipt(c.go(env))).toEqual({ written: false, reason });
@@ -136,6 +136,69 @@ describe('local session close command', () => {
     symlinkSync(target, c.spoolRoot);
     expect(receipt(c.go())).toEqual({ written: false, reason: 'symlink' });
     expect(existsSync(join(target, 'demo'))).toBe(false);
+  });
+
+  it('refuses a symlinked spool root given with a trailing slash', () => {
+    const c = closeCase();
+    const target = join(c.root, 'elsewhere'); mkdirSync(target);
+    symlinkSync(target, c.spoolRoot);
+    expect(receipt(c.go({ CLAUDE_CODE_SESSION_ID: 'sess-1', CC_MEMORY_SPOOL_DIR: `${c.spoolRoot}/` }))).toEqual({ written: false, reason: 'symlink' });
+    expect(existsSync(join(target, 'demo'))).toBe(false);
+  });
+
+  it('refuses when the runtime exposes two different session ids', () => {
+    // e.g. Codex started from inside a Claude Code shell inherits the outer CLAUDE_CODE_SESSION_ID.
+    const c = closeCase();
+    expect(receipt(c.go({ CLAUDE_CODE_SESSION_ID: 'sess-1', CODEX_THREAD_ID: 'inner' }))).toEqual({ written: false, reason: 'session-env-conflict' });
+    expect(existsSync(c.spoolRoot)).toBe(false);
+  });
+
+  it('accepts Codex exposing the same id under both of its variables', () => {
+    const c = closeCase();
+    expect(receipt(c.go({ CODEX_THREAD_ID: 'sess-1', CODEX_SESSION_ID: 'sess-1' }))).toEqual({ written: true, project_id: 'demo', session_id: 'sess-1' });
+  });
+
+  it('refuses a transcript that is a symlink to another conversation', () => {
+    const c = closeCase({ writeTranscript: false });
+    const other = join(c.root, 'other-conversation.jsonl'); writeFileSync(other, 'someone else\n');
+    symlinkSync(other, c.transcript);
+    expect(receipt(c.go())).toEqual({ written: false, reason: 'transcript-mismatch' });
+    expect(existsSync(c.spoolRoot)).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('refuses when the spool root exists but cannot be listed', () => {
+    const c = closeCase();
+    mkdirSync(join(c.spoolRoot, 'other'), { recursive: true });
+    writeFileSync(join(c.spoolRoot, 'other', 'sess-1.jsonl'), '{"old":true}\n');
+    chmodSync(c.spoolRoot, 0o300);
+    try {
+      expect(receipt(c.go())).toEqual({ written: false, reason: 'spool-unreadable' });
+      expect(existsSync(join(c.spoolRoot, 'demo'))).toBe(false);
+    } finally { chmodSync(c.spoolRoot, 0o700); }
+  });
+
+  it('prints a receipt when started by bare file name from the hooks directory', () => {
+    const c = closeCase();
+    const file = join(c.root, 'payload.json'); writeFileSync(file, JSON.stringify(c.payload));
+    const fd = openSync(file, 'r');
+    try {
+      const result = spawnSync('bash', ['session-close.sh'], { cwd: dirname(script), encoding: 'utf8', timeout: 5000, stdio: [fd, 'pipe', 'pipe'],
+        env: { PATH, HOME: c.root, CC_MEMORY_CAPTURE_CHILD: '', CC_MEMORY_SPOOL_DIR: c.spoolRoot, CLAUDE_CODE_SESSION_ID: 'sess-1' } });
+      expect(receipt(result)).toEqual({ written: true, project_id: 'demo', session_id: 'sess-1' });
+    } finally { closeSync(fd); }
+  });
+
+  it('reports node-missing instead of blaming the payload', () => {
+    const c = closeCase();
+    const emptyBin = join(c.root, 'empty-bin'); mkdirSync(emptyBin);
+    const file = join(c.root, 'payload.json'); writeFileSync(file, JSON.stringify(c.payload));
+    const fd = openSync(file, 'r');
+    try {
+      const result = spawnSync('/bin/bash', [script], { encoding: 'utf8', timeout: 5000, stdio: [fd, 'pipe', 'pipe'],
+        env: { PATH: emptyBin, HOME: c.root, CC_MEMORY_CAPTURE_CHILD: '', CC_MEMORY_SPOOL_DIR: c.spoolRoot, CLAUDE_CODE_SESSION_ID: 'sess-1' } });
+      expect(receipt(result)).toEqual({ written: false, reason: 'node-missing' });
+      expect(existsSync(c.spoolRoot)).toBe(false);
+    } finally { closeSync(fd); }
   });
 });
 
