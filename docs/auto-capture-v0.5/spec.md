@@ -107,7 +107,7 @@ v0.4 Phase C 於 2026-04-22 到 2026-04-23 完成規劃，但未實作。2026-07
 
 驗收條件：
 - `CC_MEMORY_INJECT_RECENT=off` 預設關閉；~~併用期只 capture，不注入~~（2026-08-23 後記：併用期／筆數門檻降為 advisory，上線改依 `memory-ops-cutover.md` §9 canary 制。）
-- 開啟後只注入 rollup 索引列，每列含 `discovery_tokens` 與 drill-down ids（下鑽識別）。
+- 開啟後只注入 rollup 索引列，每列含 rollup id（下鑽識別）、更新時間、active observation 筆數與摘要節錄。~~每列含 `discovery_tokens`~~（2026-12-05 改：注入文字不再印 `discovery_tokens`，該值仍存在 metadata 供 search 顯示；observation ids 從未印進注入文字。列數、摘要長度、短對話門檻與預算規則見 `plan.md` §Injection Pollution Defense。）
 - rollup 的 `discovery_tokens` 寫入時存於 `metadata.capture.discovery_tokens`；注入器只讀，不即時計算。
 - 注入內容不寫 `search_feedback`，也不被 capture worker 反向摘要。
 

@@ -14,7 +14,7 @@ import { connectTestDb, type Sql } from '../helpers/db.js';
 import { estimateDiscoveryTokens } from '../../src/services/capture-llm.js';
 import {
   buildRecentActivity,
-  renderRecentActivityRow,
+  renderRecentActivityText,
   type RecentActivityRow,
 } from '../../src/services/recent-activity.js';
 import { refineDelete } from '../../src/services/refine.js';
@@ -156,9 +156,9 @@ async function cleanup(sql: Sql): Promise<void> {
   await sql`DELETE FROM project_memories WHERE project_id LIKE ${TEST_PREFIX + '%'}`;
 }
 
-/** 測試側複製 impl 的預算口徑：估「實際注入的渲染文字」，不是 rows 的 JSON。 */
-function renderedTokens(rows: RecentActivityRow[]): number {
-  return estimateDiscoveryTokens(rows.map(renderRecentActivityRow).join('\n'));
+/** 預算口徑：估「實際注入的整段文字」（含標頭與不可信資料提示），不是 rows 的 JSON。 */
+function renderedTokens(projectId: string, rows: RecentActivityRow[]): number {
+  return estimateDiscoveryTokens(renderRecentActivityText(projectId, rows));
 }
 
 describe('buildRecentActivity (integration, real PG)', () => {
@@ -404,6 +404,50 @@ describe('buildRecentActivity (integration, real PG)', () => {
     expect(result.rows.map((r) => r.id)).toEqual([newer, older]);
   });
 
+  it('門檻在資料庫裡篩：達標的 rollup 排在 40 場短對話之後也找得到（不退回短對話）', async () => {
+    const projectId = `${TEST_PREFIX}-min-obs-deep`;
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const big = await seedRollup(sql, { projectId, summary: 'big but old', updatedAt: new Date(base) });
+    await seedObservations(sql, { projectId, rollupMemoryId: big, count: 3 });
+    for (let i = 1; i <= 40; i += 1) {
+      await seedRollup(sql, {
+        projectId,
+        summary: `short ${i}`,
+        updatedAt: new Date(base + i * 60_000),
+      });
+    }
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 3 });
+
+    expect(result.rows.map((r) => r.id)).toEqual([big]);
+  });
+
+  it('門檻只數本專案的 observation：誤連進來的別專案觀察不能幫忙湊數', async () => {
+    const projectId = `${TEST_PREFIX}-min-obs-xproj`;
+    const otherProjectId = `${TEST_PREFIX}-min-obs-xproj-other`;
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const padded = await seedRollup(sql, {
+      projectId,
+      summary: 'padded by another project',
+      updatedAt: new Date(base + 60_000),
+    });
+    const real = await seedRollup(sql, { projectId, summary: 'real', updatedAt: new Date(base) });
+    await seedObservations(sql, { projectId, rollupMemoryId: real, count: 3 });
+    await seedObservations(sql, { projectId, rollupMemoryId: padded, count: 2 });
+    await seedObservation(sql, {
+      projectId: otherProjectId,
+      rollupMemoryId: padded,
+      observedAt: new Date('2026-07-02T00:00:00.000Z'),
+    });
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 3 });
+
+    expect(result.rows.map((r) => r.id)).toEqual([real]);
+
+    const unfiltered = await buildRecentActivity(db, { projectId, minObservations: 0 });
+    expect(unfiltered.rows.find((r) => r.id === padded)?.observationCount).toBe(2);
+  });
+
   it('minObservations 預設 10：9 筆的不列、10 筆的列', async () => {
     const projectId = `${TEST_PREFIX}-min-obs-default`;
     const base = Date.parse('2026-07-01T00:00:00.000Z');
@@ -429,7 +473,7 @@ describe('buildRecentActivity (integration, real PG)', () => {
     await seedObservations(sql, { projectId, rollupMemoryId: r2, count: 12 });
 
     const full = await buildRecentActivity(db, { projectId, tokenBudget: 10_000_000 });
-    const budget = renderedTokens(full.rows);
+    const budget = renderedTokens(projectId, full.rows);
     // 前提：舊口徑（rows 的 JSON，含 24 個 uuid）遠超這個預算。
     expect(estimateDiscoveryTokens(JSON.stringify(full.rows))).toBeGreaterThan(budget);
 
@@ -458,8 +502,8 @@ describe('buildRecentActivity (integration, real PG)', () => {
     const full = await buildRecentActivity(db, { projectId, tokenBudget: 10_000_000 });
     expect(full.rows.map((r) => r.id)).toEqual(newestFirst);
     // budget = 最新 4 列剛好放得下 → 只丟最舊 1 列。
-    const budget = renderedTokens(full.rows.slice(0, 4));
-    expect(renderedTokens(full.rows)).toBeGreaterThan(budget);
+    const budget = renderedTokens(projectId, full.rows.slice(0, 4));
+    expect(renderedTokens(projectId, full.rows)).toBeGreaterThan(budget);
 
     const result = await buildRecentActivity(db, { projectId, tokenBudget: budget });
 
@@ -491,26 +535,27 @@ describe('buildRecentActivity (integration, real PG)', () => {
       ...r,
       summaryExcerpt: `${r.summaryExcerpt.slice(0, 120)}…`,
     }));
-    const shrunkTokens = renderedTokens(shrunkTop3);
-    expect(shrunkTokens).toBeLessThan(renderedTokens(top3)); // 前提：縮摘要確實省 token
+    const shrunkTokens = renderedTokens(projectId, shrunkTop3);
+    expect(shrunkTokens).toBeLessThan(renderedTokens(projectId, top3)); // 前提：縮摘要確實省 token
 
     // budget 落在「3 列完整摘要放不下、3 列縮摘要放得下」的區間 → 恰好停在第二步。
-    const budget = Math.floor((shrunkTokens + renderedTokens(top3)) / 2);
+    const budget = Math.floor((shrunkTokens + renderedTokens(projectId, top3)) / 2);
     const result = await buildRecentActivity(db, { projectId, tokenBudget: budget });
 
     expect(result.rows.map((r) => r.id)).toEqual(newestFirst.slice(0, 3));
     expect(result.rows.every((r) => r.summaryExcerpt.length === 121)).toBe(true); // 120 + '…'
   });
 
-  it('budget 第三步：縮摘要後仍超過，繼續從最舊列丟', async () => {
+  it('budget 第三步：縮摘要後仍超過，繼續從最舊列丟，留下的是縮短版摘要', async () => {
     const projectId = `${TEST_PREFIX}-budget-drop-last`;
     const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const longSummary = (tag: string) => `${tag} ${'長摘要內容 very long summary text '.repeat(12)}`;
     const ids: string[] = [];
     for (let i = 0; i < 4; i += 1) {
       ids.push(
         await seedRollup(sql, {
           projectId,
-          summary: `short ${i}`,
+          summary: longSummary(`r${i}`),
           updatedAt: new Date(base + i * 60_000),
         })
       );
@@ -518,12 +563,50 @@ describe('buildRecentActivity (integration, real PG)', () => {
     const newestFirst = [...ids].reverse();
 
     const full = await buildRecentActivity(db, { projectId, tokenBudget: 10_000_000 });
-    // 短 summary → 第二步無效；budget = 只放得下最新 2 列。
-    const budget = renderedTokens(full.rows.slice(0, 2));
+    const shrunk = full.rows.map((r) => ({
+      ...r,
+      summaryExcerpt: `${r.summaryExcerpt.slice(0, 120)}…`,
+    }));
+    // budget = 只放得下最新 2 列的縮短版 → 3 列縮短版放不下、2 列完整版也放不下。
+    const budget = renderedTokens(projectId, shrunk.slice(0, 2));
+    expect(renderedTokens(projectId, shrunk.slice(0, 3))).toBeGreaterThan(budget);
+    expect(renderedTokens(projectId, full.rows.slice(0, 2))).toBeGreaterThan(budget);
 
     const result = await buildRecentActivity(db, { projectId, tokenBudget: budget });
 
     expect(result.rows.map((r) => r.id)).toEqual(newestFirst.slice(0, 2));
+    expect(result.rows.map((r) => r.summaryExcerpt)).toEqual(
+      shrunk.slice(0, 2).map((r) => r.summaryExcerpt)
+    );
+  });
+
+  it('budget 含標頭與不可信資料提示：只夠放各列本身的預算放不下整段', async () => {
+    const projectId = `${TEST_PREFIX}-budget-header`;
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    // 摘要要夠長：各列本身的份量遠大於標頭，丟掉一列後剩下的整段才放得進預算。
+    const older = await seedRollup(sql, {
+      projectId,
+      summary: `older ${'摘'.repeat(200)}`,
+      updatedAt: new Date(base),
+    });
+    const newer = await seedRollup(sql, {
+      projectId,
+      summary: `newer ${'摘'.repeat(200)}`,
+      updatedAt: new Date(base + 60_000),
+    });
+
+    const full = await buildRecentActivity(db, { projectId, tokenBudget: 10_000_000 });
+    const rowsOnly = estimateDiscoveryTokens(
+      renderRecentActivityText(projectId, full.rows).split('\n').slice(2).join('\n')
+    );
+    expect(rowsOnly).toBeLessThan(renderedTokens(projectId, full.rows));
+
+    const result = await buildRecentActivity(db, { projectId, tokenBudget: rowsOnly });
+
+    // 舊口徑（只量各列）會原封不動兩列都留；整段口徑放不下，3 列以內先縮摘要。
+    expect(result.rows.map((r) => r.id)).toEqual([newer, older]);
+    expect(result.rows.every((r) => r.summaryExcerpt.length === 121)).toBe(true);
+    expect(renderedTokens(projectId, result.rows)).toBeLessThanOrEqual(rowsOnly);
   });
 
   it('budget 連 1 列都放不下 → 回空 rows', async () => {

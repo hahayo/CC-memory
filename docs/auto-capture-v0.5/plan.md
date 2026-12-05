@@ -264,7 +264,7 @@ interface SearchResultEnvelope<T = MemoryIndexResult> {
 | `CC_CAPTURE_MAX_WINDOW_BYTES` | claude-cli 預設 32768（32 KiB）；其他 provider 262144（256 KiB）；顯式設定則優先 | capture worker | parse 失敗或小於 4 bytes 用 provider 預設；超過上限的 transcript window 依 UTF-8 邊界分塊；chunk timeout／prompt-too-long 時原子保存 split hint 並二分，跨 tick 不重試父 chunk |
 | `CC_MEMORY_INCLUDE_OBSERVATIONS` | `on` | search service | `off` 時 search 只回 manual/rollup |
 | `CC_MEMORY_INJECT_RECENT` | `off` | SessionStart injector | off 時 stdout 空 |
-| `CC_MEMORY_INJECT_TOKEN_BUDGET` | `1200` | SessionStart injector | 量實際注入的文字；超過先丟最舊列（留到 3 列為止），再把摘要縮到 120 字元，仍超過才繼續丟列（2026-12-05 改；原順序是先截 observation ids、再截 summary text） |
+| `CC_MEMORY_INJECT_TOKEN_BUDGET` | `1200` | SessionStart injector | 量實際注入的整段文字（含標頭與不可信資料提示）；超過先丟最舊列（留到 3 列為止），再把摘要縮到 120 字元，仍超過才繼續丟列（2026-12-05 改；原順序是先截 observation ids、再截 summary text） |
 | `CC_MEMORY_WEIGHT_MANUAL` | `1.00` | search ranking | parse 失敗用預設 |
 | `CC_MEMORY_WEIGHT_ROLLUP` | `0.85` | search ranking | parse 失敗用預設 |
 | `CC_MEMORY_WEIGHT_OBSERVATION_DECISION` | `0.80` | search ranking | parse 失敗用預設 |
@@ -278,8 +278,8 @@ interface SearchResultEnvelope<T = MemoryIndexResult> {
 - ~~併用期兩週內只 capture，不注入。~~ （2026-08-23 後記：併用期／筆數門檻降為 advisory（參考用），上線改依 `memory-ops-cutover.md` §9 canary 制。）
 - 注入內容加 metadata marker（標記）`source=cc-memory-inject`；worker 看到該 marker 直接排除。
 - **遞迴 capture 斷路器**（2026-07-07 claude-cli provider 連帶補強；2026-08-23 codex-cli 雙層強化）：worker spawn 的子程序帶 `CC_MEMORY_CAPTURE_CHILD=1` env，兩支 capture hook 開頭偵測到即 exit 0——抽取 session 自身不得再進 spool。codex-cli 子程序另以 bwrap（bubblewrap 沙箱）+ execpolicy（執行策略）兩層防護、`--ignore-user-config` 不載使用者設定，雙重確保遞迴斷路；claude-cli 子程序仍帶 `--strict-mcp-config` 不載使用者 MCP servers。
-- token budget 預設 1,200，量的是實際注入的文字（observation ids 從不注入，不計）；超過先丟最舊列（留到 3 列為止），再把摘要縮到 120 字元，仍超過才繼續丟列。
-- 2026-12-05 改版：預設 6 列、每列摘要最多 300 字元（原 20 列／120 字元，上線時實際被壓到 60 字元）；active observation 少於 10 筆的短對話不列，全部都低於門檻時退回不過濾。
+- token budget 預設 1,200，量的是實際注入的整段文字（含標頭與不可信資料提示；observation ids 從不注入，不計）；超過先丟最舊列（留到 3 列為止），再把摘要縮到 120 字元，仍超過才繼續丟列。
+- 2026-12-05 改版：預設 6 列、每列摘要最多 300 字元（原 20 列／120 字元，上線時實際被壓到 60 字元）；本專案 active observation 少於 10 筆的短對話不列（在資料庫裡篩，不限最近幾場），整個專案都沒有達標的才退回不過濾。
 - 每列 rollup 的 `discovery_tokens` 讀 `metadata.capture.discovery_tokens`；注入器不即時計算，也不印進注入文字。
 - 注入 stdout 不含全文 observation narrative，只含索引。
 - 空結果 stdout 空，不注入 placeholder（佔位文字）。
