@@ -2,7 +2,8 @@
 //
 // bash `sanitize_segment`（hooks/capture-common.sh）與 TS `sanitizeSpoolSegment`（src/services/capture-spool.ts）
 // 對同一份輸入必須產生逐字相同的 spool 目錄名；hook 寫、worker 讀，兩邊不一致就找不到檔。
-// PATH 清空跑 bash：sanitize_segment 若 fork 外部程式會直接失敗（它每次工具呼叫都會跑）。
+// PATH 清空跑 bash：sanitize_segment 若透過 PATH 找外部指令會直接失敗（它每次工具呼叫都會跑）；
+// 寫死絕對路徑的呼叫這樣擋不住。比對範圍是兩端都收得到的 id（bash 變數放不了 U+0000）。
 
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';

@@ -4441,27 +4441,9 @@ describe('T1: backlog project_id remap from transcript cwd', () => {
     expect(lines.join('')).not.toContain('project-id-remapped');
   });
 
-  it('sentinel-only snapshot in an encoded (non-ASCII) spool dir uses the id persisted in state, not the dir-name decode (Codex R1/R1b)', async () => {
-    // 目錄名編碼已可逆（😀x → _ud83d_ude00x），但 worker 仍以 state.projectId 為準；sentinel-only 照樣拿到原名
-    const harness = makeHarness({ projectId: '😀x' });
-    const transcriptEnd = appendTranscriptEntries(harness.transcriptPath, [
-      { message: 'no cwd here' },
-    ]);
-    await appendWindow(harness, { transcriptStart: 0, timestamp: NEW_TS });
-    await runWorker(harness, { db: {}, llm: mockLlm([]) });
-    expect(readState(harness).projectId).toBe('😀x');
-    appendBashStyleSentinel(harness, harness.projectId, transcriptEnd);
-    const llm = mockLlm([extractionFor('encoded')]);
-
-    await runWorker(harness, { db: {}, llm });
-
-    expect(llm.calls).toHaveLength(1);
-    expect(llm.calls[0].projectId).toBe('😀x');
-    expect(sanitizeSpoolSegment('😀x')).toBe('_ud83d_ude00x');
-  });
-
-  it('sentinel-only snapshot with no state yet (BMP name) falls back to the decoded dir name', async () => {
-    const harness = makeHarness({ projectId: '回收辨識_u測試' });
+  // 😀x 走代理對編碼（_ud83d_ude00x）；舊的不定長編碼下這個目錄名解不回原名
+  it.each(['回收辨識_u測試', '😀x'])('sentinel-only snapshot with no state yet falls back to the decoded dir name (%s)', async (projectId) => {
+    const harness = makeHarness({ projectId });
     const transcriptEnd = appendTranscriptEntries(harness.transcriptPath, [
       { message: 'no cwd here' },
     ]);
@@ -4475,7 +4457,7 @@ describe('T1: backlog project_id remap from transcript cwd', () => {
     appendBashStyleSentinel(harness, harness.projectId, end2);
     await runWorker(harness, { db: {}, llm });
     expect(llm.calls).toHaveLength(1);
-    expect(llm.calls[0].projectId).toBe('回收辨識_u測試');
+    expect(llm.calls[0].projectId).toBe(projectId);
   });
 
   it('old-era file derives once, persists the id in state, and reuses it for later snapshots (Codex R1b high 2)', async () => {

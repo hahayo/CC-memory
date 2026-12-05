@@ -79,8 +79,10 @@ export function sanitizeSpoolSegment(value: string): string {
  * 每個 `_uXXXX` 解成一個 UTF-16 code unit，相鄰的高低代理自然合回原字（`_ud83d_ude00` → `😀`）。
  * `unknown` 原樣回傳（空字串與字面 `unknown` 無法區分）。
  * 舊格式目錄名（2026-12 前建、BMP 外字元寫成不定長碼位，如 `_u1f600`）解不回原名：照固定 4 位讀，得到 `U+1F60`+`0`。
- * worker 只在「spool 檔第一個 snapshot 就是 sentinel-only、state 還沒記到 projectId」時才用它；
- * 之後一律用 state 持久化的原始 id。
+ * worker 只在記錄行與 state 都拿不到 project_id 時才用它；解碼結果不寫進 state，
+ * 所以一直沒有記錄行 id 的檔每次處理都會再走這條路。
+ * 編碼後的名稱比原名長（BMP 字元 6 位元組、BMP 外字元 12 位元組），超過檔案系統單一名稱上限（常見 255 位元組）時
+ * 建目錄會失敗、該專案不採集；BMP 外字元在舊格式是 7 位元組，所以這個上限對全表情符號的長名稱變緊了。
  */
 export function decodeSpoolSegment(value: string): string {
   return value.replace(/_u([0-9a-f]{4})/g, (_whole, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
