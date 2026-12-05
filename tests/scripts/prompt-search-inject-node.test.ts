@@ -250,7 +250,7 @@ describe('claimFirstPrompt / pruneStaleClaims（真檔案系統，臨時目錄�
     expect(readdirSync(dir).sort()).toEqual(['session-abc.claimed', 'session-def.claimed']);
   });
 
-  it('pruneStaleClaims 只刪超過保存期的 .claimed 記號；別的檔案與子目錄再舊也不碰', async () => {
+  it('pruneStaleClaims 只刪超過保存期的空記號檔；別的檔案、子目錄、同副檔名但有內容或檔名不像 session id 的都不碰', async () => {
     const now = Date.parse('2026-12-05T00:00:00.000Z');
     const longAgo = new Date(now - 40 * 86_400_000);
     const yesterday = new Date(now - 86_400_000);
@@ -262,13 +262,23 @@ describe('claimFirstPrompt / pruneStaleClaims（真檔案系統，臨時目錄�
     touch('fresh-session.claimed', yesterday);
     touch('unrelated-cache.json', longAgo);
     touch('old-session', longAgo);
+    touch('export.csv.claimed', longAgo);
+    writeFileSync(join(stateDir, 'has-data.claimed'), 'someone else data');
+    utimesSync(join(stateDir, 'has-data.claimed'), longAgo, longAgo);
     mkdirSync(join(stateDir, 'dir.claimed'));
     utimesSync(join(stateDir, 'dir.claimed'), longAgo, longAgo);
 
     await pruneStaleClaims(stateDir, now);
 
     expect(readdirSync(stateDir).sort()).toEqual(
-      ['dir.claimed', 'fresh-session.claimed', 'old-session', 'unrelated-cache.json'].sort()
+      [
+        'dir.claimed',
+        'export.csv.claimed',
+        'fresh-session.claimed',
+        'has-data.claimed',
+        'old-session',
+        'unrelated-cache.json',
+      ].sort()
     );
   });
 

@@ -115,7 +115,8 @@ export async function claimFirstPrompt(sessionId: string, stateDir: string): Pro
 
 /**
  * 刪掉超過保存期的記號檔（一場對話一個空檔，不清會一直累積）。best-effort。
- * 只刪 `.claimed` 結尾的一般檔：目錄被指到共用位置時，別人的檔案不會被清掉。
+ * 只刪長得像本功能記號的檔：檔名是「安全 session id＋.claimed」、一般檔、而且是空檔。
+ * 目錄被指到共用位置時，別人的檔案（含同副檔名但有內容的）不會被清掉。
  * 30 天後續接的舊 session 會再搜一次，可接受。
  */
 export async function pruneStaleClaims(stateDir: string, now: number): Promise<void> {
@@ -128,10 +129,11 @@ export async function pruneStaleClaims(stateDir: string, now: number): Promise<v
   await Promise.all(
     names.map(async (name) => {
       if (!name.endsWith(CLAIM_FILE_SUFFIX)) return;
+      if (!isSafeSessionId(name.slice(0, -CLAIM_FILE_SUFFIX.length))) return;
       const file = path.join(stateDir, name);
       try {
         const info = await lstat(file);
-        if (info.isFile() && now - info.mtimeMs > CLAIM_RETENTION_MS) {
+        if (info.isFile() && info.size === 0 && now - info.mtimeMs > CLAIM_RETENTION_MS) {
           await unlink(file);
         }
       } catch {
