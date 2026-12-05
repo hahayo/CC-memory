@@ -14,7 +14,7 @@
 共同限制：
 
 - `CC_MEMORY_CAPTURE_CHILD` 存在時先退出，避免 capture worker（擷取工作程序）的子程序遞迴觸發。
-- 注入只含 id、`updated_at`、observation count（觀察紀錄數）、`discovery_tokens` 與 summary excerpt（摘要節錄），不含 observation 全文。
+- 注入含兩區：rollup 列（id、`updated_at`、observation count（觀察紀錄數）、summary excerpt（摘要節錄））與本專案最近的 observation 標題（時間、類型、標題）；不含 observation 全文，也不印 `discovery_tokens`。
 - 注入文字含 `source=cc-memory-inject`，capture worker 會排除它，避免 feedback loop（回饋循環）。
 - Codex 已支援 `SessionStart`／`Stop` command hooks（命令掛鉤）與 `hookSpecificOutput.additionalContext`；但 async command hooks（非同步命令掛鉤）目前會被略過，因此本設定不使用 `async`。快速返回由腳本內 `systemctl --no-block` 達成。官方說明：<https://learn.chatgpt.com/docs/hooks.md>。
 
@@ -90,7 +90,7 @@ wrapper（包裝腳本）會從 repo root（程式碼儲存庫根目錄）執行
 | Variable（變數） | Default（預設） | Effect（效果） |
 |---|---|---|
 | `CC_MEMORY_INJECT_RECENT` | unset / off | `on` 才注入；其他值仍會 quick-kick backlog，但 stdout 保持空白。 |
-| `CC_MEMORY_INJECT_TOKEN_BUDGET` | `1200` | 超量時先移除 observation ids，再縮 summary excerpt，最後移除最舊資料。 |
+| `CC_MEMORY_INJECT_TOKEN_BUDGET` | `3000` | 超量時先移除最舊的觀察標題，再移除最舊列（留到 3 列），再縮 summary excerpt，最後繼續移除最舊列。 |
 | `CC_MEMORY_CAPTURE_CHILD` | unset | capture worker 子程序設為 `1`；wrapper 在 quick-kick 與注入前直接退出。 |
 
 ## 驗證與 rollback
