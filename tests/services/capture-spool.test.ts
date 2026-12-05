@@ -15,6 +15,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+
+// Pinned so a changed hash (which would move existing long-name spool dirs) fails loudly.
+const FINGERPRINT_A201 = '876056a4876056a4';
 import {
   DEFAULT_CAPTURE_SKIP_TOOLS,
   appendCaptureEvent,
@@ -334,5 +337,50 @@ describe('decodeSpoolSegment (fixed 4-hex UTF-16 code units, inverse of sanitize
     expect(decodeSpoolSegment('CC-memory')).toBe('CC-memory');
     expect(decodeSpoolSegment('__')).toBe('__');
     expect(decodeSpoolSegment('_ud800')).toBe('\ud800');
+  });
+});
+
+describe('sanitizeSpoolSegment length cap (long names shortened, never fail mkdir)', () => {
+  const MAX = 200;
+  const TAIL = /_uz[0-9a-f]{16}$/;
+
+  it('leaves names whose encoded form fits in 200 characters unchanged', () => {
+    expect(sanitizeSpoolSegment('a'.repeat(MAX))).toBe('a'.repeat(MAX));
+    expect(sanitizeSpoolSegment('中'.repeat(33))).toBe('_u4e2d'.repeat(33));
+  });
+
+  it('caps long encoded names at 200 characters with a _uz + 16-hex fingerprint', () => {
+    for (const id of ['a'.repeat(MAX + 1), 'a'.repeat(1000), '中'.repeat(43), '😀'.repeat(22), '😀'.repeat(200)]) {
+      const out = sanitizeSpoolSegment(id);
+      expect(out.length, id).toBeLessThanOrEqual(MAX);
+      expect(out, id).toMatch(TAIL);
+    }
+  });
+
+  it('cuts only at character boundaries, never inside a _uXXXX escape', () => {
+    expect(sanitizeSpoolSegment('中'.repeat(43))).toMatch(/^(_u4e2d){30}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('😀'.repeat(22))).toMatch(/^(_ud83d_ude00){15}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('a'.repeat(1000))).toMatch(/^a{181}_uz[0-9a-f]{16}$/);
+  });
+
+  it('keeps long names that share a prefix apart', () => {
+    const base = 'x'.repeat(300);
+    const inputs = [base, `${base}a`, `${base}b`, `a${base}`.slice(0, 300), `${'中'.repeat(50)}甲`, `${'中'.repeat(50)}乙`];
+    expect(new Set(inputs.map(sanitizeSpoolSegment)).size).toBe(inputs.length);
+  });
+
+  it('never produces _uz for names that fit, so capped and uncapped names cannot collide', () => {
+    for (const id of ['_uz', 'a_uz0000000000000000', '_u', 'uz']) {
+      expect(sanitizeSpoolSegment(id)).not.toMatch(/_uz/);
+    }
+  });
+
+  it('keeps the fingerprint stable across versions (spool dirs must not move)', () => {
+    expect(sanitizeSpoolSegment('a'.repeat(201))).toBe(`${'a'.repeat(181)}_uz${FINGERPRINT_A201}`);
+  });
+
+  it('decodes the kept prefix and leaves the fingerprint as literal text', () => {
+    const decoded = decodeSpoolSegment(sanitizeSpoolSegment('中'.repeat(43)));
+    expect(decoded).toMatch(/^中{30}_uz[0-9a-f]{16}$/);
   });
 });

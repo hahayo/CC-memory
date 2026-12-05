@@ -138,6 +138,24 @@ describe('capture hooks resolve project_id (marker → repo root → cwd basenam
     expect(firstRecord('_u624b_u6a5f_u9060_u7aef_u63a7_u5236').project_id).toBe('手機遠端控制');
   });
 
+  it.each([
+    ['post-tool-use', POST_HOOK],
+    ['stop', STOP_HOOK],
+  ])('%s hook still captures a project whose encoded name would exceed 255 bytes', (_label, hook) => {
+    const name = '😀'.repeat(22);
+    const cwd = join(sandbox, name);
+    mkdirSync(cwd, { recursive: true });
+
+    const result = runHook(hook, cwd);
+
+    expect(result.status).toBe(0);
+    const dirs = spoolDirs();
+    expect(dirs).toHaveLength(1);
+    expect(dirs[0].length).toBeLessThanOrEqual(200);
+    expect(dirs[0]).toMatch(/_uz[0-9a-f]{16}$/);
+    if (hook === POST_HOOK) expect(firstRecord(dirs[0]).project_id).toBe(name);
+  });
+
   it('escapes double quotes and backslashes in the raw project_id', () => {
     const cwd = join(sandbox, 'odd "name" \\ dir');
     mkdirSync(cwd, { recursive: true });

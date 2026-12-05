@@ -44,6 +44,9 @@ export interface CaptureSpoolAppendResult {
 
 const DEFAULT_SPOOL_DIR = join(homedir(), '.cache', 'cc-memory', 'spool');
 const SAFE_SEGMENT_CHAR = /^[A-Za-z0-9-]$/;
+// 單一檔名常見上限 255 位元組；編碼結果全是 ASCII（字元數＝位元組數），留餘裕給 `.jsonl.finalize.json` 等後綴。
+const SPOOL_SEGMENT_MAX = 200;
+const SPOOL_SEGMENT_PREFIX_MAX = SPOOL_SEGMENT_MAX - '_uz'.length - 16;
 
 /**
  * spool 目錄／檔名編碼（與 hooks/capture-common.sh 的 sanitize_segment 同構）。
@@ -53,10 +56,15 @@ const SAFE_SEGMENT_CHAR = /^[A-Za-z0-9-]$/;
  * 每個 `_u` 後面剛好 4 位，所以是單射、可由 decodeSpoolSegment 完整解回（唯一刻意重疊：空字串與字面 `unknown`）。
  * 舊版（2026-12 前）BMP 外字元寫成不定長碼位（`😀`→`_u1f600`），會與其他 id 撞名；那些舊目錄不會自動搬。
  * 不 trim（與 bash 端一致；舊版 trim + 一律換 `_` 會讓不同中文名崩塌成同一目錄）。
+ * 長度上限：編碼結果超過 200 字元時，保留不超過 181 字元的開頭（只在字元邊界切，不切斷 `_uXXXX`），
+ * 後面接 `_uz` 加 16 位十六進位指紋（完整原名正向、反向各算一次 32 位 FNV-1a，以碼位為單位）。
+ * 沒超過的名稱裡不會出現 `_uz`（`_u` 後面一定是 4 位十六進位），所以截短與沒截短的名稱不會撞；
+ * 兩個長名稱只有開頭與 64 位指紋都相同才會撞。截短的名稱解不回原名。
  */
 export function sanitizeSpoolSegment(value: string): string {
   const chars = Array.from(value);
   let out = '';
+  let cut = 0;
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     if (ch === '_') {
@@ -70,8 +78,21 @@ export function sanitizeSpoolSegment(value: string): string {
         out += `_u${ch.charCodeAt(j).toString(16).padStart(4, '0')}`;
       }
     }
+    if (out.length <= SPOOL_SEGMENT_PREFIX_MAX) cut = out.length;
+  }
+  if (out.length > SPOOL_SEGMENT_MAX) {
+    out = `${out.slice(0, cut)}_uz${fnv1a32(chars)}${fnv1a32([...chars].reverse())}`;
   }
   return out.length === 0 ? 'unknown' : out;
+}
+
+/** FNV-1a 32-bit over Unicode code points; same arithmetic as fnv1a32 in hooks/capture-common.sh. */
+function fnv1a32(chars: readonly string[]): string {
+  let hash = 0x811c9dc5;
+  for (const ch of chars) {
+    hash = Math.imul(hash ^ (ch.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
 }
 
 /**
@@ -81,9 +102,8 @@ export function sanitizeSpoolSegment(value: string): string {
  * 舊格式目錄名（2026-12 前建、BMP 外字元寫成不定長碼位，如 `_u1f600`）解不回原名：照固定 4 位讀，得到 `U+1F60`+`0`。
  * worker 只在記錄行與 state 都拿不到 project_id 時才用它；解碼結果不寫進 state，
  * 所以一直沒有記錄行 id 的檔每次處理都會再走這條路。
- * 編碼後的名稱比原名長（要跳脫的 BMP 字元 6 位元組、BMP 外字元 12 位元組；舊格式 BMP 外字元 7–8 位元組），
- * 超過檔案系統單一名稱上限（常見 255 位元組）時建目錄會失敗、該專案不採集，hook 不報錯。
- * 例：`中` 新舊都是 43 個就超過；`😀` 舊格式 37 個、新格式 22 個就超過。
+ * 截短過的名稱（結尾 `_uz` 加 16 位指紋）只解得回開頭那段，指紋原樣留著；
+ * 只有整場都沒有記錄行 project_id 時（例：只有 Stop 記號）才會用到這個不完整的名稱。
  */
 export function decodeSpoolSegment(value: string): string {
   return value.replace(/_u([0-9a-f]{4})/g, (_whole, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));

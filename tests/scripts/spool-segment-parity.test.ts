@@ -32,6 +32,14 @@ const INPUTS = [
   '\u{10FFFF}',
   '\u{4E2DA}',
   '',
+  'a'.repeat(200),
+  'a'.repeat(201),
+  'a'.repeat(1000),
+  '中'.repeat(43),
+  '😀'.repeat(22),
+  `${'x'.repeat(178)}😀😀😀`,
+  `${'中'.repeat(29)}_u😀${'a'.repeat(40)}`,
+  `${'回收'.repeat(40)}專案`,
 ];
 
 function bashSanitize(value: string): string {

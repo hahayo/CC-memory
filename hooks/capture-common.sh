@@ -8,8 +8,10 @@
 #   其餘每個字元按 UTF-16 code unit 編成 `_uXXXX`（固定 4 位十六進位）：碼位 ≤ U+FFFF 一段，
 #   BMP 以外（> U+FFFF）拆成代理對兩段（😀 → `_ud83d_ude00`）；空字串 → `unknown`。
 #   每個 `_u` 後面剛好 4 位，所以可以完整解回（唯一刻意重疊：空字串與字面 `unknown`）。
+#   編碼結果超過 200 字元時截短：開頭 ≤181 字元（不切斷 `_uXXXX`）+ `_uz` + 16 位十六進位指紋；
+#   沒截短的名稱不會出現 `_uz`，截短的名稱解不回原名。
 sanitize_segment() {
-  local value="$1" out='' ch cp i n="${#1}"
+  local value="$1" out='' ch cp i n="${#1}" cut=0 h1 h2
   for ((i = 0; i < n; i++)); do
     ch="${value:i:1}"
     case "$ch" in
@@ -41,7 +43,20 @@ sanitize_segment() {
         fi
         ;;
     esac
+    (( ${#out} <= 181 )) && cut=${#out}
   done
+  # 長度上限：超過 200 字元（全 ASCII，字元數＝位元組數）時保留 ≤181 字元的開頭（字元邊界），
+  # 接 `_uz` + 兩段 32 位 FNV-1a（完整原名碼位正向、反向）；與 TS fnv1a32 同算法。只有長名稱才跑這段。
+  if (( ${#out} > 200 )); then
+    h1=2166136261 h2=2166136261
+    for ((i = 0; i < n; i++)); do
+      printf -v cp '%d' "'${value:i:1}"
+      h1=$(( ((h1 ^ cp) * 16777619) & 0xFFFFFFFF ))
+      printf -v cp '%d' "'${value:n-1-i:1}"
+      h2=$(( ((h2 ^ cp) * 16777619) & 0xFFFFFFFF ))
+    done
+    printf -v out '%s_uz%08x%08x' "${out:0:cut}" "$h1" "$h2"
+  fi
   if [[ -z "$out" ]]; then
     REPLY='unknown'
   else
