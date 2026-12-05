@@ -16,7 +16,7 @@
 // 全程 best-effort：任何錯誤一律「空 stdout、exit 0」，絕不擋使用者送出訊息。
 // 不寫 search_feedback（自動搜尋不是使用者主動查詢，混進去會污染搜尋品質統計）。
 
-import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
@@ -24,7 +24,9 @@ import {
   type ResolveProjectIdInput,
   type ResolvedProjectId,
 } from '../src/services/projects.js';
+import { isReservedProjectId } from '../src/services/scope-policy.js';
 import {
+  CLAIM_FILE_SUFFIX,
   buildUserPromptSubmitOutput,
   isSafeSessionId,
   promptSearchEnabled,
@@ -86,16 +88,23 @@ function parsePayload(raw: string): PromptPayload | null {
   return { sessionId: parsed.session_id, cwd: parsed.cwd, query };
 }
 
+/** 只收絕對路徑的覆蓋值（hook 殼與本程序的 cwd 不同，相對路徑兩邊會指到不同地方）。 */
 export function promptSearchStateDir(env: Record<string, string | undefined>): string {
-  const override = env.CC_MEMORY_PROMPT_SEARCH_STATE_DIR?.trim();
-  return override || path.join(homedir(), '.cache', 'cc-memory', 'prompt-search');
+  const override = env.CC_MEMORY_PROMPT_SEARCH_STATE_DIR ?? '';
+  return path.isAbsolute(override)
+    ? override
+    : path.join(homedir(), '.cache', 'cc-memory', 'prompt-search');
+}
+
+export function claimFilePath(stateDir: string, sessionId: string): string {
+  return path.join(stateDir, `${sessionId}${CLAIM_FILE_SUFFIX}`);
 }
 
 /** 以 O_EXCL 建空記號檔：建成功＝第一次；已存在＝不是第一次。重跑安全。 */
 export async function claimFirstPrompt(sessionId: string, stateDir: string): Promise<boolean> {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   try {
-    const handle = await open(path.join(stateDir, sessionId), 'wx', 0o600);
+    const handle = await open(claimFilePath(stateDir, sessionId), 'wx', 0o600);
     await handle.close();
     return true;
   } catch (error) {
@@ -104,7 +113,11 @@ export async function claimFirstPrompt(sessionId: string, stateDir: string): Pro
   }
 }
 
-/** 刪掉超過保存期的記號檔（一場對話一個空檔，不清會一直累積）。best-effort。 */
+/**
+ * 刪掉超過保存期的記號檔（一場對話一個空檔，不清會一直累積）。best-effort。
+ * 只刪 `.claimed` 結尾的一般檔：目錄被指到共用位置時，別人的檔案不會被清掉。
+ * 30 天後續接的舊 session 會再搜一次，可接受。
+ */
 export async function pruneStaleClaims(stateDir: string, now: number): Promise<void> {
   let names: string[];
   try {
@@ -114,9 +127,11 @@ export async function pruneStaleClaims(stateDir: string, now: number): Promise<v
   }
   await Promise.all(
     names.map(async (name) => {
+      if (!name.endsWith(CLAIM_FILE_SUFFIX)) return;
       const file = path.join(stateDir, name);
       try {
-        if (now - (await stat(file)).mtimeMs > CLAIM_RETENTION_MS) {
+        const info = await lstat(file);
+        if (info.isFile() && now - info.mtimeMs > CLAIM_RETENTION_MS) {
           await unlink(file);
         }
       } catch {
@@ -149,10 +164,20 @@ async function openReadOnlyDb(databaseUrl: string): Promise<PromptSearchDbHandle
       application_name: 'cc-memory-prompt-search',
     },
   });
-  return {
-    db: drizzle(client),
-    end: () => client.end({ timeout: 1 }).catch(() => undefined),
-  };
+  const end = (): Promise<void> => client.end({ timeout: 1 }).catch(() => undefined);
+  // 連線字串的查詢參數會蓋過上面的 connection 設定（postgres.js 的合併順序），
+  // 所以連上後讀回來核對；不是 on 就不搜。
+  try {
+    const [row] = await client<{ default_transaction_read_only: string }[]>`
+      show default_transaction_read_only`;
+    if (row?.default_transaction_read_only !== 'on') {
+      throw new Error('prompt search connection is not read-only');
+    }
+  } catch (error) {
+    await end();
+    throw error;
+  }
+  return { db: drizzle(client), end };
 }
 
 /** 套完環境隔離才載入搜尋模組（它會連帶載入 src/config.ts）。這裡改的是本程序自己的 env。 */
@@ -203,7 +228,8 @@ export async function runPromptSearchInject(
   }
 
   const resolved = deps.resolveProject({ cwd: payload.cwd, cwdIsExplicit: true });
-  if (!isSearchableProjectSource(resolved)) {
+  // 保留 namespace（__personal__）一律不搜：專案連線檔若誤指個人資料庫，個人記憶不得進專案對話。
+  if (!isSearchableProjectSource(resolved) || isReservedProjectId(resolved.projectId)) {
     return;
   }
 

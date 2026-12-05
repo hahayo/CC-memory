@@ -117,6 +117,8 @@ function runHook(input: string, overrides: Record<string, string | undefined> = 
     'EMBEDDING_LOCAL_URL',
     'EMBEDDING_PROVIDER',
     'DOTENV_CONFIG_PATH',
+    'DOTENV_CONFIG_DEBUG',
+    'DOTENV_KEY',
     'CC_MEMORY_PROMPT_SEARCH_TIMEOUT_SEC',
   ]) {
     delete env[name];
@@ -198,7 +200,7 @@ describe('hooks/user-prompt-search-inject.sh', () => {
   it('這個 session 已搜過（記號檔存在）→ 不 spawn node（快速路徑）', () => {
     writeUrlFile(FILE_URL);
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(join(stateDir, SESSION_ID), '');
+    writeFileSync(join(stateDir, `${SESSION_ID}.claimed`), '');
     expectQuietNoNode(runHook(payloadFor(repoSubdir)));
   });
 
@@ -230,6 +232,8 @@ describe('hooks/user-prompt-search-inject.sh', () => {
       GEMINI_API_KEY: 'not-a-real-key',
       EMBEDDING_LOCAL_URL: 'http://example.invalid:9999',
       EMBEDDING_PROVIDER: 'gemini',
+      DOTENV_CONFIG_DEBUG: '0',
+      DOTENV_KEY: 'not-a-real-vault-key',
     });
 
     expect(run.status).toBe(0);
@@ -247,16 +251,36 @@ describe('hooks/user-prompt-search-inject.sh', () => {
       'DATABASE_URL',
       'GEMINI_API_KEY',
       'EMBEDDING_LOCAL_URL',
+      'DOTENV_CONFIG_DEBUG',
+      'DOTENV_KEY',
     ]) {
       expect(env.has(name), name).toBe(false);
     }
     expect(env.get('DOTENV_CONFIG_PATH')).toBe('/dev/null');
     expect(env.get('EMBEDDING_PROVIDER')).toBe('local');
+    expect(env.get('CC_MEMORY_PROMPT_SEARCH_STATE_DIR')).toBe(stateDir);
+  });
+
+  it('記號目錄給相對路徑 → 退回預設絕對路徑並傳給 Node（兩邊看同一個目錄）', () => {
+    writeUrlFile(FILE_URL);
+    const run = runHook(payloadFor(repoSubdir), { CC_MEMORY_PROMPT_SEARCH_STATE_DIR: './claims' });
+    expect(run.status).toBe(0);
+    expect(readNodeEnv().get('CC_MEMORY_PROMPT_SEARCH_STATE_DIR')).toBe(
+      join(homeDir, '.cache', 'cc-memory', 'prompt-search')
+    );
+
+    // 預設目錄裡已有記號 → 即使覆蓋值是相對路徑，第二則也走快速路徑。
+    rmSync(nodeLog);
+    mkdirSync(join(homeDir, '.cache', 'cc-memory', 'prompt-search'), { recursive: true });
+    writeFileSync(join(homeDir, '.cache', 'cc-memory', 'prompt-search', `${SESSION_ID}.claimed`), '');
+    expectQuietNoNode(
+      runHook(payloadFor(repoSubdir), { CC_MEMORY_PROMPT_SEARCH_STATE_DIR: './claims' })
+    );
   });
 
   it('殼層不自己建記號檔（認領由 Node 端原子完成）', () => {
     writeUrlFile(FILE_URL);
     runHook(payloadFor(repoSubdir));
-    expect(existsSync(join(stateDir, SESSION_ID))).toBe(false);
+    expect(existsSync(join(stateDir, `${SESSION_ID}.claimed`))).toBe(false);
   });
 });

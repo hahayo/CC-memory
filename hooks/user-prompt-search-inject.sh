@@ -7,7 +7,8 @@
 #   - 遞迴 capture 斷路器：抽取子程序（CC_MEMORY_CAPTURE_CHILD）的訊息不搜。
 #   - 只在 cwd 位於 git repo 內才搜；DSN 一律來自 ~/.ccm-project-url（0600、非 symlink、非空）。
 #   - spawn Node 前 unset forced personal 相關變數；DOTENV_CONFIG_PATH=/dev/null 讓搜尋模組連帶載入的
-#     src/config.ts 不讀 repo 的 .env；向量固定本機、清掉 GEMINI_API_KEY，訊息內容不送出本機。
+#     src/config.ts 不讀 repo 的 .env；向量固定本機、清掉 GEMINI_API_KEY，訊息內容不送第三方。
+#     （搜尋字詞會經 SSH tunnel 送到使用者自己的專案資料庫當查詢參數，與 cc_memory_search 相同。）
 #   - 本殼不印 DSN、不印訊息內容、不寫 log。
 #
 # 每則訊息都會觸發這支，但只有第一則要搜：記號檔已存在就在 bash 層直接退出（不付 tsx 冷啟動）。
@@ -42,8 +43,14 @@ fi
 if [[ -z "$session_id" ]]; then
   exit 0
 fi
-state_dir="${CC_MEMORY_PROMPT_SEARCH_STATE_DIR:-$HOME/.cache/cc-memory/prompt-search}"
-if [[ -e "$state_dir/$session_id" ]]; then
+# 記號目錄只收絕對路徑的覆蓋值（本殼與 Node 的 cwd 不同，相對路徑兩邊會指到不同地方）；
+# 解析後 export 給 Node，兩邊用同一個值。
+state_dir="${CC_MEMORY_PROMPT_SEARCH_STATE_DIR:-}"
+if [[ "$state_dir" != /* ]]; then
+  state_dir="$HOME/.cache/cc-memory/prompt-search"
+fi
+export CC_MEMORY_PROMPT_SEARCH_STATE_DIR="$state_dir"
+if [[ -e "$state_dir/$session_id.claimed" ]]; then
   exit 0
 fi
 
@@ -70,6 +77,8 @@ if [[ "$url_mode" != "600" ]]; then
 fi
 
 unset CC_FORCE_PROJECT_ID DATABASE_URL_PERSONAL CC_MEMORY_PROJECT_ID DATABASE_URL GEMINI_API_KEY EMBEDDING_LOCAL_URL
+# dotenv 的其他開關：DEBUG 非空就會把診斷印到 stdout；DOTENV_KEY 會改去解密 vault。
+unset DOTENV_CONFIG_DEBUG DOTENV_CONFIG_ENCODING DOTENV_CONFIG_OVERRIDE DOTENV_CONFIG_DOTENV_KEY DOTENV_KEY
 export DOTENV_CONFIG_PATH=/dev/null
 export EMBEDDING_PROVIDER=local
 

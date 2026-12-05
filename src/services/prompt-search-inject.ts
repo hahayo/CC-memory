@@ -23,6 +23,9 @@ const PROMPT_QUERY_MIN_CHARS = 6;
 const TITLE_MAX_CHARS = 240;
 const SUBTITLE_MAX_CHARS = 80;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const PROJECT_ID_MAX_CHARS = 120;
+/** 記號檔副檔名：清理時只認這個結尾，目錄裡的其他檔案一律不碰。 */
+export const CLAIM_FILE_SUFFIX = '.claimed';
 
 const USER_PROMPT_SUBMIT_HOOK_EVENT = 'UserPromptSubmit';
 const UNTRUSTED_DATA_NOTE =
@@ -81,6 +84,11 @@ export function isSafeSessionId(sessionId: unknown): sessionId is string {
  * - 向量固定走本機預設端點（127.0.0.1:8790）、清掉 GEMINI_API_KEY 與自訂端點：
  *   使用者的訊息內容不得送出本機。本機服務沒開時搜尋自動降級成關鍵字。
  * - 向量逾時縮短：預設 30 秒會把整個 hook 的時間上限吃光。
+ * - 清掉 dotenv 的其他開關：DOTENV_CONFIG_DEBUG 只要是非空字串就會用 console.log 印診斷，
+ *   弄髒 hook 的 stdout；DOTENV_KEY 會讓它改去解密 .env.vault。
+ *
+ * 範圍說明：訊息的搜尋字詞會經 SSH tunnel 送到使用者自己的專案資料庫當查詢參數
+ * （與 cc_memory_search 相同），這裡擋的是第三方向量 API 與非預期的資料庫。
  */
 export function searchEnvIsolation(databaseUrl: string): SearchEnvIsolation {
   return {
@@ -96,6 +104,11 @@ export function searchEnvIsolation(databaseUrl: string): SearchEnvIsolation {
       'DATABASE_URL_PERSONAL',
       'EMBEDDING_LOCAL_URL',
       'GEMINI_API_KEY',
+      'DOTENV_CONFIG_DEBUG',
+      'DOTENV_CONFIG_ENCODING',
+      'DOTENV_CONFIG_OVERRIDE',
+      'DOTENV_CONFIG_DOTENV_KEY',
+      'DOTENV_KEY',
     ],
   };
 }
@@ -116,7 +129,8 @@ export function renderPromptSearchContext(projectId: string, results: MemoryInde
   if (results.length === 0) {
     return '';
   }
-  const header = `<cc-memory related memories> ${INJECT_SOURCE_MARKER} project=${projectId}`;
+  // project id 來自 CLAUDE.md marker，也是資料：壓成單行，不讓它在不可信資料邊界之前造出新的一行。
+  const header = `<cc-memory related memories> ${INJECT_SOURCE_MARKER} project=${singleLine(projectId, PROJECT_ID_MAX_CHARS)}`;
   return [header, UNTRUSTED_DATA_NOTE, ...results.map(renderResultRow), DRILL_DOWN_HINT].join('\n');
 }
 

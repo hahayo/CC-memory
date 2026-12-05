@@ -5,12 +5,13 @@
 // 同一個 session 只搜第一次（先認領再搜，搜失敗也不重試）；搜尋參數固定
 // （限本專案、5 筆、hybrid）；有結果才印 UserPromptSubmit JSON；連線一定關。
 
-import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   claimFirstPrompt,
+  promptSearchStateDir,
   pruneStaleClaims,
   runPromptSearchInject,
   type PromptSearchDeps,
@@ -138,6 +139,13 @@ describe('runPromptSearchInject', () => {
     expect(h.calls).toEqual([]);
   });
 
+  it('解析到保留 namespace（__personal__）→ 不認領、不讀 DSN、不開 DB', async () => {
+    const h = harness({ resolveProject: () => ({ projectId: '__personal__', source: 'marker' }) });
+    await runPromptSearchInject(h.deps);
+    expect(h.calls).toEqual([]);
+    expect(h.outputs).toEqual([]);
+  });
+
   it('把 payload 的 cwd 以 cwdIsExplicit:true 餵給 resolver', async () => {
     const seen: unknown[] = [];
     const h = harness({
@@ -239,21 +247,39 @@ describe('claimFirstPrompt / pruneStaleClaims（真檔案系統，臨時目錄�
     expect(await claimFirstPrompt('session-abc', dir)).toBe(true);
     expect(await claimFirstPrompt('session-abc', dir)).toBe(false);
     expect(await claimFirstPrompt('session-def', dir)).toBe(true);
-    expect(readdirSync(dir).sort()).toEqual(['session-abc', 'session-def']);
+    expect(readdirSync(dir).sort()).toEqual(['session-abc.claimed', 'session-def.claimed']);
   });
 
-  it('pruneStaleClaims 只刪超過保存期的記號', async () => {
+  it('pruneStaleClaims 只刪超過保存期的 .claimed 記號；別的檔案與子目錄再舊也不碰', async () => {
     const now = Date.parse('2026-12-05T00:00:00.000Z');
-    const old = join(stateDir, 'old-session');
-    const fresh = join(stateDir, 'fresh-session');
-    writeFileSync(old, '');
-    writeFileSync(fresh, '');
-    utimesSync(old, new Date(now - 40 * 86_400_000), new Date(now - 40 * 86_400_000));
-    utimesSync(fresh, new Date(now - 86_400_000), new Date(now - 86_400_000));
+    const longAgo = new Date(now - 40 * 86_400_000);
+    const yesterday = new Date(now - 86_400_000);
+    const touch = (name: string, when: Date): void => {
+      writeFileSync(join(stateDir, name), '');
+      utimesSync(join(stateDir, name), when, when);
+    };
+    touch('old-session.claimed', longAgo);
+    touch('fresh-session.claimed', yesterday);
+    touch('unrelated-cache.json', longAgo);
+    touch('old-session', longAgo);
+    mkdirSync(join(stateDir, 'dir.claimed'));
+    utimesSync(join(stateDir, 'dir.claimed'), longAgo, longAgo);
 
     await pruneStaleClaims(stateDir, now);
 
-    expect(readdirSync(stateDir)).toEqual(['fresh-session']);
+    expect(readdirSync(stateDir).sort()).toEqual(
+      ['dir.claimed', 'fresh-session.claimed', 'old-session', 'unrelated-cache.json'].sort()
+    );
+  });
+
+  it('promptSearchStateDir 只收絕對路徑的覆蓋值，其餘（相對路徑、空白）退回預設', () => {
+    expect(promptSearchStateDir({ CC_MEMORY_PROMPT_SEARCH_STATE_DIR: '/abs/claims' })).toBe(
+      '/abs/claims'
+    );
+    const fallback = promptSearchStateDir({});
+    expect(fallback.endsWith(join('.cache', 'cc-memory', 'prompt-search'))).toBe(true);
+    expect(promptSearchStateDir({ CC_MEMORY_PROMPT_SEARCH_STATE_DIR: './claims' })).toBe(fallback);
+    expect(promptSearchStateDir({ CC_MEMORY_PROMPT_SEARCH_STATE_DIR: ' /abs ' })).toBe(fallback);
   });
 
   it('pruneStaleClaims 目錄不存在 → 靜默', async () => {
