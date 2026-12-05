@@ -4441,8 +4441,8 @@ describe('T1: backlog project_id remap from transcript cwd', () => {
     expect(lines.join('')).not.toContain('project-id-remapped');
   });
 
-  it('sentinel-only snapshot in an encoded (non-ASCII) spool dir uses the id persisted in state, not the lossy dir-name decode (Codex R1/R1b)', async () => {
-    // 😀x 的目錄名 _u1f600x 用 4 位啟發式會解成 ὠ0x（不可逆編碼的已知案例）；state.projectId 讓 sentinel-only 仍拿到原名
+  it('sentinel-only snapshot in an encoded (non-ASCII) spool dir uses the id persisted in state, not the dir-name decode (Codex R1/R1b)', async () => {
+    // 目錄名編碼已可逆（😀x → _ud83d_ude00x），但 worker 仍以 state.projectId 為準；sentinel-only 照樣拿到原名
     const harness = makeHarness({ projectId: '😀x' });
     const transcriptEnd = appendTranscriptEntries(harness.transcriptPath, [
       { message: 'no cwd here' },
@@ -4457,7 +4457,7 @@ describe('T1: backlog project_id remap from transcript cwd', () => {
 
     expect(llm.calls).toHaveLength(1);
     expect(llm.calls[0].projectId).toBe('😀x');
-    expect(sanitizeSpoolSegment('😀x')).toBe('_u1f600x');
+    expect(sanitizeSpoolSegment('😀x')).toBe('_ud83d_ude00x');
   });
 
   it('sentinel-only snapshot with no state yet (BMP name) falls back to the decoded dir name', async () => {

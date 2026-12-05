@@ -5,7 +5,9 @@
 
 # spool 目錄／檔名編碼（與 src/services/capture-spool.ts sanitizeSpoolSegment 同構、可逆、不同 id 不碰撞）：
 #   [A-Za-z0-9.-] 原樣；`_` 後面接 `u` 時編成 `_u005f`（否則原樣）；第一個字元若是 `.` 編成 `_u002e`；
-#   其餘每個字元編成 `_uXXXX`（碼位十六進位，至少 4 位）；空字串 → `unknown`。
+#   其餘每個字元按 UTF-16 code unit 編成 `_uXXXX`（固定 4 位十六進位）：碼位 ≤ U+FFFF 一段，
+#   BMP 以外（> U+FFFF）拆成代理對兩段（😀 → `_ud83d_ude00`）；空字串 → `unknown`。
+#   每個 `_u` 後面剛好 4 位，所以可以完整解回（唯一刻意重疊：空字串與字面 `unknown`）。
 sanitize_segment() {
   local value="$1" out='' ch cp i n="${#1}"
   for ((i = 0; i < n; i++)); do
@@ -29,8 +31,14 @@ sanitize_segment() {
         out+="$ch"
         ;;
       *)
-        printf -v cp '%04x' "'$ch"
-        out+="_u${cp}"
+        printf -v cp '%d' "'$ch"
+        if (( cp > 0xFFFF && cp <= 0x10FFFF )); then
+          printf -v cp '_u%04x_u%04x' $(( 0xD800 + ((cp - 0x10000) >> 10) )) $(( 0xDC00 + ((cp - 0x10000) & 0x3FF) ))
+          out+="$cp"
+        else
+          printf -v cp '%04x' "$cp"
+          out+="_u${cp}"
+        fi
         ;;
     esac
   done

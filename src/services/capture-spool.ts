@@ -47,11 +47,11 @@ const SAFE_SEGMENT_CHAR = /^[A-Za-z0-9-]$/;
 
 /**
  * spool 目錄／檔名編碼（與 hooks/capture-common.sh 的 sanitize_segment 同構）。
- * **注意：不是單射、不可逆**（Codex 2026-09-03 R1b／R1c）：`_uXXXX` 不定長無分隔，`中a`→`_u4e2da`、`😀`→`_u1f600`、
- * `U+1000`+`00` 與 `U+100000` 同為 `_u100000`——不同 id 可能共用目錄（project isolation 風險，實務上需 BMP 字元後接
- * `[0-9a-f]` 才會碰撞）。worker 對 project_id 一律以記錄行／state 為準，目錄名只是最後的 best-effort fallback。
  * `[A-Za-z0-9.-]` 原樣；`_` 後面接 `u` 時編成 `_u005f`（否則原樣）；第一個字元若是 `.` 編成 `_u002e`；
- * 其餘每個 code point 編成 `_uXXXX`（至少 4 位十六進位）；空字串 → `unknown`。
+ * 其餘字元的每個 UTF-16 code unit 編成 `_uXXXX`（固定 4 位十六進位）：BMP 字元一段，BMP 以外拆成代理對兩段
+ * （`😀` → `_ud83d_ude00`）；空字串 → `unknown`。
+ * 每個 `_u` 後面剛好 4 位，所以是單射、可由 decodeSpoolSegment 完整解回（唯一刻意重疊：空字串與字面 `unknown`）。
+ * 舊版（2026-12 前）BMP 外字元寫成不定長碼位（`😀`→`_u1f600`），會與其他 id 撞名；那些舊目錄不會自動搬。
  * 不 trim（與 bash 端一致；舊版 trim + 一律換 `_` 會讓不同中文名崩塌成同一目錄）。
  */
 export function sanitizeSpoolSegment(value: string): string {
@@ -66,26 +66,24 @@ export function sanitizeSpoolSegment(value: string): string {
     } else if (SAFE_SEGMENT_CHAR.test(ch)) {
       out += ch;
     } else {
-      out += `_u${(ch.codePointAt(0) ?? 0xfffd).toString(16).padStart(4, '0')}`;
+      for (let j = 0; j < ch.length; j++) {
+        out += `_u${ch.charCodeAt(j).toString(16).padStart(4, '0')}`;
+      }
     }
   }
   return out.length === 0 ? 'unknown' : out;
 }
 
 /**
- * spool 目錄名 → 原始 project_id 的 best-effort 解碼（Codex R1 finding 2／R1b high 1）。
- * 編碼端 `_uXXXX` 不定長且無分隔，本質上不是單射：`中a` → `_u4e2da`、`😀` → `_u1f600`、
- * `U+1000`+`00` 與 `U+100000` 同為 `_u100000`——所以這不是反函數，只是啟發式：固定取 4 位十六進位
- * （BMP 字元後面接 `[0-9a-f]` 的情況遠多於 BMP 外字元）。4 位落在 surrogate 區（D800–DFFF）不是合法
- * code point，原樣保留。`unknown` 原樣回傳。worker 只在「spool 檔第一個 snapshot 就是 sentinel-only、
- * state 還沒記到 projectId」時才用它；之後一律用 state 持久化的原始 id。
+ * spool 目錄名 → 原始 project_id（sanitizeSpoolSegment 的反函數）。
+ * 每個 `_uXXXX` 解成一個 UTF-16 code unit，相鄰的高低代理自然合回原字（`_ud83d_ude00` → `😀`）。
+ * `unknown` 原樣回傳（空字串與字面 `unknown` 無法區分）。
+ * 舊格式目錄名（2026-12 前建、BMP 外字元寫成不定長碼位，如 `_u1f600`）解不回原名：照固定 4 位讀，得到 `U+1F60`+`0`。
+ * worker 只在「spool 檔第一個 snapshot 就是 sentinel-only、state 還沒記到 projectId」時才用它；
+ * 之後一律用 state 持久化的原始 id。
  */
 export function decodeSpoolSegment(value: string): string {
-  return value.replace(/_u([0-9a-f]{4})/g, (whole, hex: string) => {
-    const code = Number.parseInt(hex, 16);
-    if (code >= 0xd800 && code <= 0xdfff) return whole;
-    return String.fromCodePoint(code);
-  });
+  return value.replace(/_u([0-9a-f]{4})/g, (_whole, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
 
 function spoolRoot(env: Record<string, string | undefined>): string {

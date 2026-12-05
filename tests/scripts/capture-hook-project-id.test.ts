@@ -233,8 +233,8 @@ describe('capture hooks resolve project_id (marker → repo root → cwd basenam
     const emoji = join(sandbox, '😀log');
     mkdirSync(emoji);
     runHook(POST_HOOK, emoji, 'session-emoji');
-    expect(spoolDirs()).toContain('_u1f600log');
-    expect(firstRecord('_u1f600log', 'session-emoji').project_id).toBe('😀log');
+    expect(spoolDirs()).toContain('_ud83d_ude00log');
+    expect(firstRecord('_ud83d_ude00log', 'session-emoji').project_id).toBe('😀log');
 
     const literal = join(sandbox, 'x\\u002fy');
     mkdirSync(literal);
