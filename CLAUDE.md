@@ -93,6 +93,8 @@ Todoist（5，需 `TODOIST_API_TOKEN` ∧ forced personal）：
 ### Hooks (hooks/)
 - `session-end.json` - Session 結束提醒儲存記憶
 - `session-start.json` - Session 開始載入記憶（預設關閉）
+- `session-start-inject.sh` - SessionStart 注入最近幾場對話的摘要索引（開關 `CC_MEMORY_INJECT_RECENT`）
+- `user-prompt-search-inject.sh` - UserPromptSubmit（使用者送出訊息時）：每個 session 的第一則訊息自動搜一次本專案記憶，注入前 5 筆索引（開關 `CC_MEMORY_INJECT_PROMPT_SEARCH`，預設關；需另在 `~/.claude/settings.json` 的 hooks 登記）
 
 ## Environment Variables
 
@@ -143,6 +145,10 @@ Todoist（5，需 `TODOIST_API_TOKEN` ∧ forced personal）：
 - `CC_MEMORY_EMBEDDING_EXPECTED` - supervisor 成功載入 Gemini key、或 `EMBEDDING_PROVIDER=local` 時自動設為 `1`；embedding 失敗會讓 tick 不健康並告警
 - `CC_MEMORY_INJECT_TOKEN_BUDGET` - SessionStart（工作階段啟動）注入的 token budget（語彙預算，估算值，預設 3000）。量實際注入的整段文字（含標頭與觀察標題）；預設最多 10 列、每列摘要 300 字元，後面再附本專案最近 30 筆 active observation 的標題（時間／類型／標題，單筆最多 80 字元）；active observation 少於 10 筆的短對話不列（整個專案都沒有達標的才退回不過濾）；超過預算先丟最舊的觀察標題，標題丟光仍超過才丟最舊列（留到 3 列），再縮摘要到 120 字元，仍超過就繼續丟最舊列
 - `CC_MEMORY_INJECT_RECENT` - SessionStart Recent Activity 注入開關（預設 off）
+- `CC_MEMORY_INJECT_PROMPT_SEARCH` - 首則訊息自動搜尋開關（預設 off；`on` 才啟用）：每個 session 第一則可搜的訊息（非 slash command、非背景通知、至少 6 個字元）拿去搜本專案記憶，把前 5 筆索引注入給模型。唯讀連線、不寫 `search_feedback`；向量固定走本機 `127.0.0.1:8790`（訊息內容不送第三方；搜尋字詞會經 SSH tunnel 送到自己的專案資料庫，與 `cc_memory_search` 相同；本機向量服務沒開時自動降級 keyword）；只在 git repo 內生效。回復＝刪這一行
+- `CC_MEMORY_PROMPT_SEARCH_MODE` - 首則訊息自動搜尋的模式：`hybrid`（預設）或 `keyword`；其他值當預設。2026-12-05 實測冷啟動全程 hybrid 約 3.5 秒、keyword 約 2 秒（只有第一則訊息會等，第二則起約 0.006 秒）
+- `CC_MEMORY_PROMPT_SEARCH_TIMEOUT_SEC` - 首則訊息自動搜尋的總時間上限秒數（預設 5；1–99 的整數，其餘退回預設）；逾時就放棄、訊息照常送出，同一個 session 不重試
+- `CC_MEMORY_PROMPT_SEARCH_STATE_DIR` - 「這個 session 已搜過」記號檔目錄（預設 `~/.cache/cc-memory/prompt-search`；只收絕對路徑，其餘退回預設；一場對話一個 `<session id>.claimed` 空檔，超過 30 天自動清，只清 `.claimed` 結尾的檔）
 - `CC_MEMORY_INCLUDE_OBSERVATIONS` - search 是否包含 observations（觀察記錄，預設 on）
 - `CC_MEMORY_WEIGHT_MANUAL` - search ranking（搜尋排序）source weight（來源權重）：manual 記憶（預設 `1.00`）；parse 失敗用預設
 - `CC_MEMORY_WEIGHT_ROLLUP` - search ranking source weight：rollup 摘要（預設 `0.85`）；parse 失敗用預設

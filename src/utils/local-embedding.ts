@@ -56,6 +56,8 @@ export async function requestLocalEmbeddings(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ inputs: texts }),
+      // 不跟隨轉址：本機端點若回 307／308 指向外部，fetch 預設會把文字重送過去。
+      redirect: 'error',
       signal: AbortSignal.timeout(options.timeoutMs),
     });
     if (!response.ok) {

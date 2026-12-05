@@ -85,6 +85,13 @@ describe('requestLocalEmbeddings', () => {
     } finally { consoleError.mockRestore(); vi.unstubAllGlobals(); }
   });
 
+  it('sends the request with redirect: error so a redirecting endpoint cannot forward the text', async () => {
+    const fetchMock = stubFetchResponse({ embeddings: [fakeVector()] });
+    await requestLocalEmbeddings(['hello'], { url: 'http://127.0.0.1:8790', timeoutMs: 1000 });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, { redirect?: string }];
+    expect(init.redirect).toBe('error');
+  });
+
   it('returns null when fetch throws without leaking text', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new Error('connection refused sensitive payload zzz');
