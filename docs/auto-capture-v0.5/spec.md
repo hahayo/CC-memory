@@ -39,7 +39,7 @@ v0.4 Phase C 於 2026-04-22 到 2026-04-23 完成規劃，但未實作。2026-07
 | 設計地基 | `session_summaries` 單表 | `observations` + `project_memories(type='session')` rollup（彙總） |
 | 採集入口 | Stop hook 同步 Claude CLI subprocess（子程序） | PostToolUse 只 append（附加）本地 spool（緩衝暫存區）；Stop append sentinel 後 quick-kick systemd worker；SessionStart quick-kick backlog |
 | LLM（大型語言模型） | Claude CLI，吃 subscription（訂閱） | 遠端 Gemini Flash，`CC_CAPTURE_LLM` 可切，無 key 靜默停用（**2026-07-07 使用者拍板改回 claude-cli 預設**：成本前提反轉——訂閱已付、Gemini 需另付 API 費；worker cron 內短暫 subprocess 無 v0.4 hook 同步問題。見 Constraints 紅線 3）**後記 2026-08-23**：正式 unit 改 codex-cli（主力；`CC_CAPTURE_LLM=codex-cli`）+ claude-cli fallback（`CC_CAPTURE_LLM_FALLBACK=claude-cli`）；gemini-flash 仍可切。見紅線 3 後記。 |
-| 注入 | 固定 N+M 筆全文 | Recent Activity（近期活動）輕索引，每列標 `discovery_tokens` |
+| 注入 | 固定 N+M 筆全文 | Recent Activity（近期活動）輕索引（2026-12-05 起注入列不再標 `discovery_tokens`，search 結果仍標） |
 | 檢索 | `cc_memory_search` 單層回全文 | search 輕索引 → timeline（時間軸）→ batch get observations（批次取觀察紀錄） |
 | 成本/RAM | 可能有本機常駐 daemon（守護程序）誘惑 | 明確禁止常駐 daemon；hook 不走網路、不 spawn LLM |
 
@@ -63,7 +63,7 @@ v0.4 Phase C 於 2026-04-22 到 2026-04-23 完成規劃，但未實作。2026-07
 1. **取代 claude-mem 的自動記憶核心**：Claude Code／Codex 的 PostToolUse/Stop/SessionStart hooks 無感側錄並 quick-kick systemd worker，批次產 session rollup + observations。
 2. **維持 CC-memory 既有優勢**：PostgreSQL + pgvector（向量擴充模組）+ Gemini embedding（向量嵌入）+ cross-device（跨裝置）同步，不退回本機 SQLite/Chroma。
 3. **把 RAM 成本壓到本機近零常駐**：不新增常駐 daemon，不新增本機 DB sidecar（旁掛服務）；RAM 量測摘要中的 claude-mem 常駐成本是停用後的回收目標。
-4. **提供 token 經濟學**：SessionStart 注入與 search 都先給輕索引與 `discovery_tokens`，讓 agent 按需付費展開。
+4. **提供 token 經濟學**：SessionStart 注入與 search 都先給輕索引，讓 agent 按需付費展開；search 結果附 `discovery_tokens`（2026-12-05 起 SessionStart 注入列不再印這一欄）。
 5. **用資料判斷 Go/No-Go**：benchmark 降為 advisory（參考用），不再是啟用前置硬閘門（2026-08-23 拍板）；上線走 canary + 觀察窗 + 使用者核准長跑。七項 Go/No-Go 清單見 `memory-ops-cutover.md` §9。
 6. **所有 schema 變更 additive（增量）且雙側一致**：project/personal/test 三側欄位一致；per-DB CHECK constraint 只放各側不變量。
 
