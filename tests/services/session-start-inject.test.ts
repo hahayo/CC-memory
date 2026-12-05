@@ -53,7 +53,7 @@ describe('renderRecentActivityContext', () => {
     expect(lines[1]).toBe(UNTRUSTED_DATA_NOTE);
   });
 
-  it('renders id / updated_at / observation count / discovery_tokens / summary excerpt per row', () => {
+  it('renders id / updated_at / observation count / summary excerpt per row（不印 discovery_tokens）', () => {
     const text = renderRecentActivityContext(
       makeResult([
         makeRow({
@@ -68,7 +68,7 @@ describe('renderRecentActivityContext', () => {
     expect(text).toContain('mem-xyz');
     expect(text).toContain('2026-07-07T11:22:33.000Z');
     expect(text).toContain('observations=3');
-    expect(text).toContain('discovery_tokens=128');
+    expect(text).not.toContain('discovery_tokens');
     expect(text).toContain('excerpt text here');
   });
 

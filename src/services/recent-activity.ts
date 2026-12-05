@@ -4,6 +4,12 @@
 // SessionStart injector 的資料來源：只讀「最近 rollup memories」的輕索引，
 // observations 只查 active 連結 id / rollup_memory_id / observed_at 三欄，不查全文；
 // discovery_tokens 仍只讀 metadata，不現算。
+//
+// 2026-12-05 改版（使用者拍板：開場少給幾場、每場給完整一點）：
+//   - 預設 6 列、摘要 300 字元（原 20 列、120 字元，實際上線時都被壓到 60 字元）。
+//   - active observation 少於 MIN_OBSERVATIONS 的短對話不列（審查用的短 session 是雜訊）；
+//     全部都低於門檻時退回不過濾，新專案不會變成完全沒有注入。
+//   - token budget 量「實際注入的渲染文字」，超過時先丟最舊列、再縮摘要（原本相反）。
 // 產出帶 source='cc-memory-inject' marker，capture worker 看到會排除（注入污染防線，
 // 見 docs/auto-capture-v0.5/plan.md §Injection Pollution Defense）。
 
@@ -13,12 +19,18 @@ import { estimateDiscoveryTokens } from './capture-llm.js';
 import { ForbiddenError, InvalidArgumentError } from './errors.js';
 import type { DbClient } from './types.js';
 
-// 預設值（監督者定案）：limit 20、token budget 1200。
-const DEFAULT_LIMIT = 20;
+const DEFAULT_LIMIT = 6;
 const DEFAULT_TOKEN_BUDGET = 1200;
-// summaryExcerpt 上限；超過 budget 時第二步再壓到 SHRUNK。
-const EXCERPT_MAX_CHARS = 120;
-const EXCERPT_SHRUNK_CHARS = 60;
+// summaryExcerpt 上限；超過 budget 且列數已降到 MIN_ROWS_BEFORE_SHRINK 時才壓到 SHRUNK。
+const EXCERPT_MAX_CHARS = 300;
+const EXCERPT_SHRUNK_CHARS = 120;
+// budget 第一步丟列的下限：低於這個列數就改縮摘要，不再丟列。
+const MIN_ROWS_BEFORE_SHRINK = 3;
+// 短對話門檻：active observation 少於這個數的 rollup 不列。
+const DEFAULT_MIN_OBSERVATIONS = 10;
+// 過濾在 SQL LIMIT 之後才做得了（要先數 observation），所以候選要多撈。
+const CANDIDATE_MULTIPLIER = 5;
+const CANDIDATE_MAX = 100;
 
 export interface RecentActivityRow {
   id: string;
@@ -42,6 +54,8 @@ export interface BuildRecentActivityInput {
   projectId: string;
   limit?: number;
   tokenBudget?: number;
+  /** active observation 少於這個數的 rollup 不列；0 = 不過濾。預設 10。 */
+  minObservations?: number;
 }
 
 export async function buildRecentActivity(
@@ -68,17 +82,45 @@ export async function buildRecentActivity(
     });
   }
 
-  const memories = await queryRecentRollups(db, projectId, limit);
+  const minObservations = input.minObservations ?? DEFAULT_MIN_OBSERVATIONS;
+  if (!Number.isInteger(minObservations) || minObservations < 0) {
+    throw new InvalidArgumentError('buildRecentActivity: minObservations 必須為非負整數', {
+      minObservations,
+    });
+  }
+
+  const candidateLimit = Math.max(limit, Math.min(limit * CANDIDATE_MULTIPLIER, CANDIDATE_MAX));
+  const memories = await queryRecentRollups(db, projectId, candidateLimit);
   const observationIdsByRollup = await queryActiveObservationIdsByRollup(
     db,
     memories.map((memory) => memory.id)
   );
+  const candidates = memories.map((memory) =>
+    toRow(memory, observationIdsByRollup.get(memory.id) ?? [])
+  );
   const rows = applyTokenBudget(
-    memories.map((memory) => toRow(memory, observationIdsByRollup.get(memory.id) ?? [])),
+    selectSubstantialRows(candidates, minObservations).slice(0, limit),
     tokenBudget
   );
 
   return { source: 'cc-memory-inject', projectId, rows };
+}
+
+/**
+ * 濾掉短對話。全部都低於門檻（新專案、或抽取還沒追上）→ 退回不過濾，
+ * 寧可給短的也不要整段消失。
+ */
+function selectSubstantialRows(
+  rows: RecentActivityRow[],
+  minObservations: number
+): RecentActivityRow[] {
+  const substantial = rows.filter((row) => row.observationCount >= minObservations);
+  return substantial.length > 0 ? substantial : rows;
+}
+
+/** 單列的注入文字。budget 量的就是這個，renderer 也用這個，兩邊不會漂移。 */
+export function renderRecentActivityRow(row: RecentActivityRow): string {
+  return `- [${row.id}] updated=${row.updatedAt} observations=${row.observationCount} :: ${row.summaryExcerpt}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,32 +228,37 @@ function makeExcerpt(text: string, max: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// Token budget：估「rows 序列化後的文字」，超過依 plan.md L261 三步截斷。
-// 不 mutate 傳入 rows，每步建副本。
+// Token budget：估「實際注入的渲染文字」（不含 observationIds——它從不被渲染）。
+// 超過時三步：先丟最舊列（留到 MIN_ROWS_BEFORE_SHRINK 列為止）→ 摘要縮到 SHRUNK → 繼續丟最舊列。
+// 「少而完整」優先於「多而破碎」：原本先縮摘要的順序會讓每列都只剩看不出結論的半句話。
+// 不 mutate 傳入 rows，每步建副本。rows 依 updated_at DESC，最舊在陣列尾端。
 // ---------------------------------------------------------------------------
 
-function serializedTokens(rows: RecentActivityRow[]): number {
-  return estimateDiscoveryTokens(JSON.stringify(rows));
+function renderedTokens(rows: RecentActivityRow[]): number {
+  return estimateDiscoveryTokens(rows.map(renderRecentActivityRow).join('\n'));
+}
+
+function dropOldestUntil(
+  rows: RecentActivityRow[],
+  budget: number,
+  minRows: number
+): RecentActivityRow[] {
+  let end = rows.length;
+  while (end > minRows && renderedTokens(rows.slice(0, end)) > budget) {
+    end -= 1;
+  }
+  return rows.slice(0, end);
 }
 
 function applyTokenBudget(rows: RecentActivityRow[], budget: number): RecentActivityRow[] {
-  if (rows.length === 0 || serializedTokens(rows) <= budget) return rows;
+  if (rows.length === 0 || renderedTokens(rows) <= budget) return rows;
 
-  // 第一步：清空所有 observationIds（observationCount 保留）。
-  let working = rows.map((row) => ({ ...row, observationIds: [] as string[] }));
-  if (serializedTokens(working) <= budget) return working;
+  const fewer = dropOldestUntil(rows, budget, MIN_ROWS_BEFORE_SHRINK);
+  if (renderedTokens(fewer) <= budget) return fewer;
 
-  // 第二步：summaryExcerpt 再截到 60 字元。
-  working = working.map((row) => ({
+  const shrunk = fewer.map((row) => ({
     ...row,
     summaryExcerpt: makeExcerpt(row.summaryExcerpt, EXCERPT_SHRUNK_CHARS),
   }));
-  if (serializedTokens(working) <= budget) return working;
-
-  // 第三步：從最舊的 row 開始丟（rows 依 updated_at DESC，最舊在陣列尾端）。
-  const trimmed = [...working];
-  while (trimmed.length > 0 && serializedTokens(trimmed) > budget) {
-    trimmed.pop();
-  }
-  return trimmed;
+  return dropOldestUntil(shrunk, budget, 0);
 }

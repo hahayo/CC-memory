@@ -141,7 +141,7 @@ Todoist（5，需 `TODOIST_API_TOKEN` ∧ forced personal）：
 - `CC_MEMORY_ALERT_API_BASE` - Telegram API base URL（可選，覆蓋預設）
 - `CC_MEMORY_REQUIRE_ALERTS` - 設為 `1` 時告警設定是 supervisor hard gate；正式 auto-capture unit 固定啟用
 - `CC_MEMORY_EMBEDDING_EXPECTED` - supervisor 成功載入 Gemini key、或 `EMBEDDING_PROVIDER=local` 時自動設為 `1`；embedding 失敗會讓 tick 不健康並告警
-- `CC_MEMORY_INJECT_TOKEN_BUDGET` - SessionStart（工作階段啟動）注入的 token budget（語彙預算，預設 1200）
+- `CC_MEMORY_INJECT_TOKEN_BUDGET` - SessionStart（工作階段啟動）注入的 token budget（語彙預算，預設 1200）。量實際注入的文字；預設最多 6 列、每列摘要 300 字元、active observation 少於 10 筆的短對話不列；超過預算先丟最舊列（留到 3 列），再縮摘要到 120 字元
 - `CC_MEMORY_INJECT_RECENT` - SessionStart Recent Activity 注入開關（預設 off）
 - `CC_MEMORY_INCLUDE_OBSERVATIONS` - search 是否包含 observations（觀察記錄，預設 on）
 - `CC_MEMORY_WEIGHT_MANUAL` - search ranking（搜尋排序）source weight（來源權重）：manual 記憶（預設 `1.00`）；parse 失敗用預設
