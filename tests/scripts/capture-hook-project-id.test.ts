@@ -151,7 +151,7 @@ describe('capture hooks resolve project_id (marker → repo root → cwd basenam
     expect(result.status).toBe(0);
     const dirs = spoolDirs();
     expect(dirs).toHaveLength(1);
-    expect(dirs[0].length).toBeLessThanOrEqual(200);
+    expect(dirs[0].length).toBeLessThanOrEqual(255);
     expect(dirs[0]).toMatch(/_uz[0-9a-f]{16}$/);
     if (hook === POST_HOOK) expect(firstRecord(dirs[0]).project_id).toBe(name);
   });

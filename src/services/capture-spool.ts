@@ -44,8 +44,9 @@ export interface CaptureSpoolAppendResult {
 
 const DEFAULT_SPOOL_DIR = join(homedir(), '.cache', 'cc-memory', 'spool');
 const SAFE_SEGMENT_CHAR = /^[A-Za-z0-9-]$/;
-// 單一檔名常見上限 255 位元組；編碼結果全是 ASCII（字元數＝位元組數），留餘裕給 `.jsonl.finalize.json` 等後綴。
-const SPOOL_SEGMENT_MAX = 200;
+// 單一檔名常見上限 255 位元組；編碼結果全是 ASCII（字元數＝位元組數）。只截短本來就建不起來的名稱，
+// 以前建得起來的名稱（≤255）一個都不改。session 檔另有後綴，但 session id 實際都是 36 字元的 UUID。
+const SPOOL_SEGMENT_MAX = 255;
 const SPOOL_SEGMENT_PREFIX_MAX = SPOOL_SEGMENT_MAX - '_uz'.length - 16;
 
 /**
@@ -56,8 +57,8 @@ const SPOOL_SEGMENT_PREFIX_MAX = SPOOL_SEGMENT_MAX - '_uz'.length - 16;
  * 每個 `_u` 後面剛好 4 位，所以是單射、可由 decodeSpoolSegment 完整解回（唯一刻意重疊：空字串與字面 `unknown`）。
  * 舊版（2026-12 前）BMP 外字元寫成不定長碼位（`😀`→`_u1f600`），會與其他 id 撞名；那些舊目錄不會自動搬。
  * 不 trim（與 bash 端一致；舊版 trim + 一律換 `_` 會讓不同中文名崩塌成同一目錄）。
- * 長度上限：編碼結果超過 200 字元時，保留不超過 181 字元的開頭（只在字元邊界切，不切斷 `_uXXXX`），
- * 後面接 `_uz` 加 16 位十六進位指紋（完整原名正向、反向各算一次 32 位 FNV-1a，以碼位為單位）。
+ * 長度上限：編碼結果超過 255 字元時，保留不超過 236 字元的開頭（只在字元邊界切，不切斷 `_uXXXX`），
+ * 後面接 `_uz` 加 16 位十六進位指紋（完整原名正向、反向各算一次 32 位 FNV-1a，以碼位為單位，兩次起始值不同）。
  * 沒超過的名稱裡不會出現 `_uz`（`_u` 後面一定是 4 位十六進位），所以截短與沒截短的名稱不會撞；
  * 兩個長名稱只有開頭與 64 位指紋都相同才會撞。截短的名稱解不回原名。
  */
@@ -81,14 +82,14 @@ export function sanitizeSpoolSegment(value: string): string {
     if (out.length <= SPOOL_SEGMENT_PREFIX_MAX) cut = out.length;
   }
   if (out.length > SPOOL_SEGMENT_MAX) {
-    out = `${out.slice(0, cut)}_uz${fnv1a32(chars)}${fnv1a32([...chars].reverse())}`;
+    out = `${out.slice(0, cut)}_uz${fnv1a32(chars, 0x811c9dc5)}${fnv1a32([...chars].reverse(), 0x5bd1e995)}`;
   }
   return out.length === 0 ? 'unknown' : out;
 }
 
 /** FNV-1a 32-bit over Unicode code points; same arithmetic as fnv1a32 in hooks/capture-common.sh. */
-function fnv1a32(chars: readonly string[]): string {
-  let hash = 0x811c9dc5;
+function fnv1a32(chars: readonly string[], basis: number): string {
+  let hash = basis;
   for (const ch of chars) {
     hash = Math.imul(hash ^ (ch.codePointAt(0) ?? 0), 0x01000193) >>> 0;
   }

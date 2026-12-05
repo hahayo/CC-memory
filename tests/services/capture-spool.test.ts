@@ -17,7 +17,7 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // Pinned so a changed hash (which would move existing long-name spool dirs) fails loudly.
-const FINGERPRINT_A201 = '876056a4876056a4';
+const FINGERPRINT_A256 = '6c44e2c571fb6e95';
 import {
   DEFAULT_CAPTURE_SKIP_TOOLS,
   appendCaptureEvent,
@@ -341,15 +341,16 @@ describe('decodeSpoolSegment (fixed 4-hex UTF-16 code units, inverse of sanitize
 });
 
 describe('sanitizeSpoolSegment length cap (long names shortened, never fail mkdir)', () => {
-  const MAX = 200;
+  const MAX = 255;
   const TAIL = /_uz[0-9a-f]{16}$/;
 
-  it('leaves names whose encoded form fits in 200 characters unchanged', () => {
+  it('leaves every name whose encoded form fits in 255 characters unchanged (names that worked before keep their dir)', () => {
     expect(sanitizeSpoolSegment('a'.repeat(MAX))).toBe('a'.repeat(MAX));
-    expect(sanitizeSpoolSegment('中'.repeat(33))).toBe('_u4e2d'.repeat(33));
+    expect(sanitizeSpoolSegment('中'.repeat(42))).toBe('_u4e2d'.repeat(42));
+    expect(sanitizeSpoolSegment('😀'.repeat(21))).toBe('_ud83d_ude00'.repeat(21));
   });
 
-  it('caps long encoded names at 200 characters with a _uz + 16-hex fingerprint', () => {
+  it('caps long encoded names at 255 characters with a _uz + 16-hex fingerprint', () => {
     for (const id of ['a'.repeat(MAX + 1), 'a'.repeat(1000), '中'.repeat(43), '😀'.repeat(22), '😀'.repeat(200)]) {
       const out = sanitizeSpoolSegment(id);
       expect(out.length, id).toBeLessThanOrEqual(MAX);
@@ -358,15 +359,25 @@ describe('sanitizeSpoolSegment length cap (long names shortened, never fail mkdi
   });
 
   it('cuts only at character boundaries, never inside a _uXXXX escape', () => {
-    expect(sanitizeSpoolSegment('中'.repeat(43))).toMatch(/^(_u4e2d){30}_uz[0-9a-f]{16}$/);
-    expect(sanitizeSpoolSegment('😀'.repeat(22))).toMatch(/^(_ud83d_ude00){15}_uz[0-9a-f]{16}$/);
-    expect(sanitizeSpoolSegment('a'.repeat(1000))).toMatch(/^a{181}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('中'.repeat(43))).toMatch(/^(_u4e2d){39}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('😀'.repeat(22))).toMatch(/^(_ud83d_ude00){19}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('a'.repeat(1000))).toMatch(/^a{236}_uz[0-9a-f]{16}$/);
   });
 
   it('keeps long names that share a prefix apart', () => {
     const base = 'x'.repeat(300);
     const inputs = [base, `${base}a`, `${base}b`, `a${base}`.slice(0, 300), `${'中'.repeat(50)}甲`, `${'中'.repeat(50)}乙`];
     expect(new Set(inputs.map(sanitizeSpoolSegment)).size).toBe(inputs.length);
+  });
+
+  it('keeps mirror-image long names apart (forward and reverse fingerprints must not coincide)', () => {
+    // Codex 第 3 輪反例：正反兩段指紋同起始值時，左右對稱的名稱兩段相同，只剩 32 位保護。
+    const mirror = (mid: string): string => `${'中'.repeat(30)}甲${mid}甲${'中'.repeat(30)}`;
+    const a = sanitizeSpoolSegment(mirror('08l66l80'));
+    const b = sanitizeSpoolSegment(mirror('151oo151'));
+    expect(a).not.toBe(b);
+    const fingerprint = a.slice(-16);
+    expect(fingerprint.slice(0, 8)).not.toBe(fingerprint.slice(8));
   });
 
   it('never produces _uz for names that fit, so capped and uncapped names cannot collide', () => {
@@ -376,11 +387,11 @@ describe('sanitizeSpoolSegment length cap (long names shortened, never fail mkdi
   });
 
   it('keeps the fingerprint stable across versions (spool dirs must not move)', () => {
-    expect(sanitizeSpoolSegment('a'.repeat(201))).toBe(`${'a'.repeat(181)}_uz${FINGERPRINT_A201}`);
+    expect(sanitizeSpoolSegment('a'.repeat(256))).toBe(`${'a'.repeat(236)}_uz${FINGERPRINT_A256}`);
   });
 
   it('decodes the kept prefix and leaves the fingerprint as literal text', () => {
     const decoded = decodeSpoolSegment(sanitizeSpoolSegment('中'.repeat(43)));
-    expect(decoded).toMatch(/^中{30}_uz[0-9a-f]{16}$/);
+    expect(decoded).toMatch(/^中{39}_uz[0-9a-f]{16}$/);
   });
 });
