@@ -81,8 +81,9 @@ export function sanitizeSpoolSegment(value: string): string {
  * 舊格式目錄名（2026-12 前建、BMP 外字元寫成不定長碼位，如 `_u1f600`）解不回原名：照固定 4 位讀，得到 `U+1F60`+`0`。
  * worker 只在記錄行與 state 都拿不到 project_id 時才用它；解碼結果不寫進 state，
  * 所以一直沒有記錄行 id 的檔每次處理都會再走這條路。
- * 編碼後的名稱比原名長（BMP 字元 6 位元組、BMP 外字元 12 位元組），超過檔案系統單一名稱上限（常見 255 位元組）時
- * 建目錄會失敗、該專案不採集；BMP 外字元在舊格式是 7 位元組，所以這個上限對全表情符號的長名稱變緊了。
+ * 編碼後的名稱比原名長（要跳脫的 BMP 字元 6 位元組、BMP 外字元 12 位元組；舊格式 BMP 外字元 7–8 位元組），
+ * 超過檔案系統單一名稱上限（常見 255 位元組）時建目錄會失敗、該專案不採集，hook 不報錯。
+ * 例：`中` 新舊都是 43 個就超過；`😀` 舊格式 37 個、新格式 22 個就超過。
  */
 export function decodeSpoolSegment(value: string): string {
   return value.replace(/_u([0-9a-f]{4})/g, (_whole, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
