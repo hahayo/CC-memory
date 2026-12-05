@@ -330,7 +330,8 @@ async function queryRecentObservations(
     id: row.id,
     observedAt: toIso(row.observedAt),
     type: singleLine(row.type),
-    title: makeExcerpt(singleLine(row.title), OBSERVATION_TITLE_MAX_CHARS),
+    // 省略號算進上限：截斷後連省略號最多 OBSERVATION_TITLE_MAX_CHARS 個字元。
+    title: makeExcerpt(singleLine(row.title), OBSERVATION_TITLE_MAX_CHARS - 1),
   }));
 }
 
@@ -374,9 +375,12 @@ function toIso(value: Date | string | null): string {
   return new Date(value ?? 0).toISOString();
 }
 
+/** 超過 max 個字元就截斷並加省略號。按完整 Unicode 字元算，不會把表情符號切成半個。 */
 function makeExcerpt(text: string, max: number): string {
   if (text.length <= max) return text;
-  return `${text.slice(0, max)}…`;
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return `${chars.slice(0, max).join('')}…`;
 }
 
 // ---------------------------------------------------------------------------

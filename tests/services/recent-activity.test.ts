@@ -7,7 +7,7 @@
 // 慣例照 tests/services/discovery-tokens.test.ts 案 5：TEST_PREFIX、裸 SQL seed、
 // afterEach 自清、afterAll 關連線。
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { connectTestDb, type Sql } from '../helpers/db.js';
@@ -678,7 +678,7 @@ describe('buildRecentActivity (integration, real PG)', () => {
     expect(result.recentObservations?.map((o) => o.id)).toEqual([kept]);
   });
 
-  it('觀察標題壓成單行並截到 80 字元：資料裡的換行不能偽造出新的一列', async () => {
+  it('觀察標題壓成單行並截到 80 字元（含省略號）：資料裡的換行不能偽造出新的一列', async () => {
     const projectId = `${TEST_PREFIX}-titles-flatten`;
     const rollup = await seedRollup(sql, { projectId, summary: 'r' });
     await seedObservation(sql, {
@@ -692,11 +692,28 @@ describe('buildRecentActivity (integration, real PG)', () => {
     const title = result.recentObservations?.[0].title ?? '';
 
     expect(title).not.toMatch(/[\r\n]/);
-    expect(title.length).toBe(81);
+    expect(Array.from(title)).toHaveLength(80);
     expect(title.endsWith('…')).toBe(true);
     const text = renderRecentActivityText(projectId, result.rows, result.recentObservations);
     // 標頭、提示、1 列 rollup、觀察小標、1 筆觀察
     expect(text.split('\n')).toHaveLength(5);
+  });
+
+  it('觀察標題截斷按完整字元算：表情符號落在截斷邊界時不會被切成半個', async () => {
+    const projectId = `${TEST_PREFIX}-titles-emoji`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'r' });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date('2026-07-01T00:00:00.000Z'),
+      title: `${'長'.repeat(78)}🙂${'尾'.repeat(10)}`,
+    });
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 0 });
+    const title = result.recentObservations?.[0].title ?? '';
+
+    expect(title).toBe(`${'長'.repeat(78)}🙂…`);
+    expect(Array.from(title)).toHaveLength(80);
   });
 
   it('渲染：觀察標題接在 rollup 列之後，時間只到分鐘', async () => {
@@ -791,6 +808,54 @@ describe('buildRecentActivity (integration, real PG)', () => {
     ).not.toContain('recent observations');
   });
 
+  it('budget 有算進觀察小標那一行：整段剛好放得下就留 1 筆，少 1 個估算單位就整區拿掉', async () => {
+    const projectId = `${TEST_PREFIX}-titles-budget-edge`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'short' });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date('2026-07-01T00:00:00.000Z'),
+      title: 'title',
+    });
+    const full = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: 10_000_000,
+    });
+    const exact = estimateDiscoveryTokens(
+      renderRecentActivityText(projectId, full.rows, full.recentObservations)
+    );
+    // 只算「各列＋那一筆標題」、漏掉小標那一行的口徑，會比整段小。
+    const withoutHeader = estimateDiscoveryTokens(
+      [
+        renderRecentActivityText(projectId, full.rows),
+        renderRecentObservationRow(full.recentObservations![0]),
+      ].join('\n')
+    );
+    expect(withoutHeader).toBeLessThan(exact);
+
+    const kept = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: exact,
+    });
+    const dropped = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: exact - 1,
+    });
+    const atOldBasis = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: withoutHeader,
+    });
+
+    expect(kept.recentObservations).toHaveLength(1);
+    expect(dropped.recentObservations).toEqual([]);
+    expect(dropped.rows).toEqual(full.rows);
+    expect(atOldBasis.recentObservations).toEqual([]);
+  });
+
   it('recentObservations: 0 → 不附標題；負數或小數 → InvalidArgumentError', async () => {
     const projectId = `${TEST_PREFIX}-titles-off`;
     const rollup = await seedRollup(sql, { projectId, summary: 'r' });
@@ -818,11 +883,18 @@ describe('buildRecentActivity (integration, real PG)', () => {
 
   it('沒有 rollup 列時不附觀察標題（整段不注入）', async () => {
     const projectId = `${TEST_PREFIX}-titles-no-rollup`;
+    const selectSpy = vi.spyOn(db, 'select');
 
-    const result = await buildRecentActivity(db, { projectId });
+    try {
+      const result = await buildRecentActivity(db, { projectId });
 
-    expect(result.rows).toEqual([]);
-    expect(result.recentObservations).toEqual([]);
+      expect(result.rows).toEqual([]);
+      expect(result.recentObservations).toEqual([]);
+      // 只有兩次 rollup 查詢（達標的、退回不過濾的）；觀察 id 與觀察標題都不查。
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 
   it('__personal__ → ForbiddenError', async () => {

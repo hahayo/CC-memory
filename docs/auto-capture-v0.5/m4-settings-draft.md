@@ -14,7 +14,7 @@
 共同限制：
 
 - `CC_MEMORY_CAPTURE_CHILD` 存在時先退出，避免 capture worker（擷取工作程序）的子程序遞迴觸發。
-- 注入只含 id、`updated_at`、observation count（觀察紀錄數）、`discovery_tokens` 與 summary excerpt（摘要節錄），不含 observation 全文。
+- 注入含兩區：rollup 列（id、`updated_at`、observation count（觀察紀錄數）、summary excerpt（摘要節錄））與本專案最近的 observation 標題（時間、類型、標題）；不含 observation 全文，也不印 `discovery_tokens`。
 - 注入文字含 `source=cc-memory-inject`，capture worker 會排除它，避免 feedback loop（回饋循環）。
 - Codex 已支援 `SessionStart`／`Stop` command hooks（命令掛鉤）與 `hookSpecificOutput.additionalContext`；但 async command hooks（非同步命令掛鉤）目前會被略過，因此本設定不使用 `async`。快速返回由腳本內 `systemctl --no-block` 達成。官方說明：<https://learn.chatgpt.com/docs/hooks.md>。
 

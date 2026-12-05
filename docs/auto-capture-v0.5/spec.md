@@ -107,7 +107,7 @@ v0.4 Phase C 於 2026-04-22 到 2026-04-23 完成規劃，但未實作。2026-07
 
 驗收條件：
 - `CC_MEMORY_INJECT_RECENT=off` 預設關閉；~~併用期只 capture，不注入~~（2026-08-23 後記：併用期／筆數門檻降為 advisory，上線改依 `memory-ops-cutover.md` §9 canary 制。）
-- 開啟後只注入 rollup 索引列，每列含 rollup id（下鑽識別）、更新時間、active observation 筆數與摘要節錄。~~每列含 `discovery_tokens`~~（2026-12-05 改：注入文字不再印 `discovery_tokens`，該值仍存在 metadata 供 search 顯示；observation ids 從未印進注入文字。列數、摘要長度、短對話門檻與預算規則見 `plan.md` §Injection Pollution Defense。）
+- 開啟後注入兩區：rollup 索引列（每列含 rollup id（下鑽識別）、更新時間、active observation 筆數與摘要節錄），以及本專案最近的 active observation 標題（時間／類型／標題，不含全文；2026-12-05 加）。~~每列含 `discovery_tokens`~~（2026-12-05 改：注入文字不再印 `discovery_tokens`，該值仍存在 metadata 供 search 顯示；observation ids 從未印進注入文字。列數、摘要長度、短對話門檻與預算規則見 `plan.md` §Injection Pollution Defense。）
 - rollup 的 `discovery_tokens` 寫入時存於 `metadata.capture.discovery_tokens`；注入器只讀，不即時計算。
 - 注入內容不寫 `search_feedback`，也不被 capture worker 反向摘要。
 
@@ -356,7 +356,7 @@ worker 對 LLM output 採 all-or-nothing（全有或全無）策略：
 - PostToolUse/Stop hook 實測只做本地 append，p95 <20ms。
 - worker 從 spool 產出 rollup + observations；schema 驗證失敗不落 DB。
 - search → timeline → batch get 三層流程可完成同一 query 的 drill-down。
-- SessionStart 注入 flag on 時，只注入 Recent Activity 索引且有 token budget 上限。
+- SessionStart 注入 flag on 時，只注入 Recent Activity 索引（rollup 列＋最近觀察標題）且有 token budget 上限。
 - `refine_delete` 可刪 rollup/observation，並被 read-only/allowlist 擋住。
 
 ### claude-mem Go/No-Go
