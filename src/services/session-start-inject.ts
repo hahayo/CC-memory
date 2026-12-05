@@ -28,7 +28,7 @@ export { INJECT_SOURCE_MARKER };
 
 /**
  * CC_MEMORY_INJECT_TOKEN_BUDGET 解析（plan.md env 表）：未設/空/parse 失敗/非正數
- * → undefined（builder 用預設 1200）。
+ * → undefined（builder 用預設 3000）。
  */
 export function resolveInjectTokenBudget(
   env: Record<string, string | undefined>
@@ -54,6 +54,7 @@ export interface SessionStartHookOutput {
  * - 必含字面 marker `source=cc-memory-inject`（污染防線識別用）。
  * - header 後必含一行 untrusted data framing（不可信資料邊界），避免資料被當指令。
  * - 每列：id / updated_at / observation count / summary excerpt（格式見 renderRecentActivityRow）。
+ * - rollup 列之後接本專案最近的 observation 標題（時間／類型／標題）。
  * - 不含 observation narrative（敘事）全文——builder 本就只帶輕索引，render 亦只吐索引欄位。
  * - rows 空 → 回空字串（呼叫端據此決定 stdout 什麼都不印）。
  */
@@ -61,7 +62,7 @@ export function renderRecentActivityContext(result: RecentActivityResult): strin
   if (!result) {
     return '';
   }
-  return renderRecentActivityText(result.projectId, result.rows);
+  return renderRecentActivityText(result.projectId, result.rows, result.recentObservations ?? []);
 }
 
 /**

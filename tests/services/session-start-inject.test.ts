@@ -72,6 +72,19 @@ describe('renderRecentActivityContext', () => {
     expect(text).toContain('excerpt text here');
   });
 
+  it('renders recent observation titles after the rollup rows', () => {
+    const text = renderRecentActivityContext({
+      ...makeResult([makeRow()]),
+      recentObservations: [
+        { id: 'obs-9', observedAt: '2026-07-07T11:22:33.000Z', type: 'decision', title: 'picked A' },
+      ],
+    });
+    const lines = text.split('\n');
+
+    expect(lines[3]).toBe('recent observations (newest first):');
+    expect(lines[4]).toBe('- 2026-07-07T11:22Z [decision] picked A');
+  });
+
   it('does not include observation narrative full text', () => {
     // RecentActivityRow 本就不帶 narrative；render 只吐輕索引欄位，不得出現 narrative 標籤或全文。
     const text = renderRecentActivityContext(makeResult([makeRow(), makeRow({ id: 'mem-2' })]));

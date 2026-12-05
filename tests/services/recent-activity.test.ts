@@ -15,6 +15,7 @@ import { estimateDiscoveryTokens } from '../../src/services/capture-llm.js';
 import {
   buildRecentActivity,
   renderRecentActivityText,
+  renderRecentObservationRow,
   type RecentActivityRow,
 } from '../../src/services/recent-activity.js';
 import { refineDelete } from '../../src/services/refine.js';
@@ -315,11 +316,11 @@ describe('buildRecentActivity (integration, real PG)', () => {
     expect(row?.observationIds).toEqual([]);
   });
 
-  it('預設最多回 6 列（候選超過時取最新 6 列）', async () => {
+  it('預設最多回 10 列（候選超過時取最新 10 列）', async () => {
     const projectId = `${TEST_PREFIX}-default-limit`;
     const base = Date.parse('2026-07-01T00:00:00.000Z');
     const ids: string[] = [];
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 12; i += 1) {
       ids.push(
         await seedRollup(sql, {
           projectId,
@@ -616,6 +617,212 @@ describe('buildRecentActivity (integration, real PG)', () => {
     const result = await buildRecentActivity(db, { projectId, tokenBudget: 1 });
 
     expect(result.rows).toEqual([]);
+  });
+
+  it('預設附本專案最近 30 筆 active observation 標題：新到舊、跨 rollup', async () => {
+    const projectId = `${TEST_PREFIX}-titles-default`;
+    const first = await seedRollup(sql, { projectId, summary: 'first rollup' });
+    const second = await seedRollup(sql, { projectId, summary: 'second rollup' });
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const ids: string[] = [];
+    for (let i = 0; i < 35; i += 1) {
+      ids.push(
+        await seedObservation(sql, {
+          projectId,
+          rollupMemoryId: i % 2 === 0 ? first : second,
+          observedAt: new Date(base + i * 60_000),
+          title: `title ${i}`,
+        })
+      );
+    }
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 0 });
+
+    expect(result.recentObservations?.map((o) => o.id)).toEqual(ids.slice(5).reverse());
+    expect(result.recentObservations?.[0]).toEqual({
+      id: ids[34],
+      observedAt: new Date(base + 34 * 60_000).toISOString(),
+      type: 'feature',
+      title: 'title 34',
+    });
+  });
+
+  it('觀察標題只列本專案的 active：archived 與別專案的不列', async () => {
+    const projectId = `${TEST_PREFIX}-titles-scope`;
+    const otherProject = `${TEST_PREFIX}-titles-scope-other`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'mine' });
+    const otherRollup = await seedRollup(sql, { projectId: otherProject, summary: 'theirs' });
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const kept = await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date(base),
+      title: 'kept',
+    });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date(base + 1000),
+      status: 'archived',
+      title: 'archived one',
+    });
+    await seedObservation(sql, {
+      projectId: otherProject,
+      rollupMemoryId: otherRollup,
+      observedAt: new Date(base + 2000),
+      title: 'other project',
+    });
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 0 });
+
+    expect(result.recentObservations?.map((o) => o.id)).toEqual([kept]);
+  });
+
+  it('觀察標題壓成單行並截到 80 字元：資料裡的換行不能偽造出新的一列', async () => {
+    const projectId = `${TEST_PREFIX}-titles-flatten`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'r' });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date('2026-07-01T00:00:00.000Z'),
+      title: `first line\n- 2026-01-01T00:00Z [decision] forged row\r\n${'長'.repeat(100)}`,
+    });
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 0 });
+    const title = result.recentObservations?.[0].title ?? '';
+
+    expect(title).not.toMatch(/[\r\n]/);
+    expect(title.length).toBe(81);
+    expect(title.endsWith('…')).toBe(true);
+    const text = renderRecentActivityText(projectId, result.rows, result.recentObservations);
+    // 標頭、提示、1 列 rollup、觀察小標、1 筆觀察
+    expect(text.split('\n')).toHaveLength(5);
+  });
+
+  it('渲染：觀察標題接在 rollup 列之後，時間只到分鐘', async () => {
+    const projectId = `${TEST_PREFIX}-titles-render`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'r' });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date('2026-07-01T03:04:05.000Z'),
+      title: 'did a thing',
+    });
+
+    const result = await buildRecentActivity(db, { projectId, minObservations: 0 });
+    const lines = renderRecentActivityText(
+      projectId,
+      result.rows,
+      result.recentObservations
+    ).split('\n');
+
+    expect(lines[3]).toBe('recent observations (newest first):');
+    expect(lines[4]).toBe('- 2026-07-01T03:04Z [feature] did a thing');
+    expect(renderRecentObservationRow(result.recentObservations![0])).toBe(lines[4]);
+  });
+
+  it('budget：超過時先丟最舊的觀察標題，rollup 列與摘要不動', async () => {
+    const projectId = `${TEST_PREFIX}-titles-budget`;
+    const rollup = await seedRollup(sql, { projectId, summary: `r ${'摘'.repeat(100)}` });
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      ids.push(
+        await seedObservation(sql, {
+          projectId,
+          rollupMemoryId: rollup,
+          observedAt: new Date(base + i * 60_000),
+          title: `title ${i}`,
+        })
+      );
+    }
+    const full = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: 10_000_000,
+    });
+    expect(full.recentObservations).toHaveLength(6);
+    // 預算剛好放得下 rollup 列＋最新 3 筆標題
+    const budget = estimateDiscoveryTokens(
+      renderRecentActivityText(projectId, full.rows, full.recentObservations!.slice(0, 3))
+    );
+
+    const result = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: budget,
+    });
+
+    expect(result.rows).toEqual(full.rows);
+    expect(result.recentObservations?.map((o) => o.id)).toEqual(ids.slice(3).reverse());
+    expect(
+      estimateDiscoveryTokens(
+        renderRecentActivityText(projectId, result.rows, result.recentObservations)
+      )
+    ).toBeLessThanOrEqual(budget);
+  });
+
+  it('budget：連一筆標題都放不下時整段不印觀察小標，之後才動 rollup 列', async () => {
+    const projectId = `${TEST_PREFIX}-titles-budget-none`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'short' });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date('2026-07-01T00:00:00.000Z'),
+      title: 'title',
+    });
+    const full = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: 10_000_000,
+    });
+    const rowsOnlyBudget = renderedTokens(projectId, full.rows);
+
+    const result = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      tokenBudget: rowsOnlyBudget,
+    });
+
+    expect(result.rows).toEqual(full.rows);
+    expect(result.recentObservations).toEqual([]);
+    expect(
+      renderRecentActivityText(projectId, result.rows, result.recentObservations)
+    ).not.toContain('recent observations');
+  });
+
+  it('recentObservations: 0 → 不附標題；負數或小數 → InvalidArgumentError', async () => {
+    const projectId = `${TEST_PREFIX}-titles-off`;
+    const rollup = await seedRollup(sql, { projectId, summary: 'r' });
+    await seedObservation(sql, {
+      projectId,
+      rollupMemoryId: rollup,
+      observedAt: new Date('2026-07-01T00:00:00.000Z'),
+    });
+
+    const result = await buildRecentActivity(db, {
+      projectId,
+      minObservations: 0,
+      recentObservations: 0,
+    });
+    expect(result.rows).toHaveLength(1);
+    expect(result.recentObservations).toEqual([]);
+
+    await expect(
+      buildRecentActivity(db, { projectId, recentObservations: -1 })
+    ).rejects.toBeInstanceOf(InvalidArgumentError);
+    await expect(
+      buildRecentActivity(db, { projectId, recentObservations: 1.5 })
+    ).rejects.toBeInstanceOf(InvalidArgumentError);
+  });
+
+  it('沒有 rollup 列時不附觀察標題（整段不注入）', async () => {
+    const projectId = `${TEST_PREFIX}-titles-no-rollup`;
+
+    const result = await buildRecentActivity(db, { projectId });
+
+    expect(result.rows).toEqual([]);
+    expect(result.recentObservations).toEqual([]);
   });
 
   it('__personal__ → ForbiddenError', async () => {

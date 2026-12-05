@@ -90,7 +90,7 @@ wrapper（包裝腳本）會從 repo root（程式碼儲存庫根目錄）執行
 | Variable（變數） | Default（預設） | Effect（效果） |
 |---|---|---|
 | `CC_MEMORY_INJECT_RECENT` | unset / off | `on` 才注入；其他值仍會 quick-kick backlog，但 stdout 保持空白。 |
-| `CC_MEMORY_INJECT_TOKEN_BUDGET` | `1200` | 超量時先移除 observation ids，再縮 summary excerpt，最後移除最舊資料。 |
+| `CC_MEMORY_INJECT_TOKEN_BUDGET` | `3000` | 超量時先移除最舊的觀察標題，再移除最舊列（留到 3 列），再縮 summary excerpt，最後繼續移除最舊列。 |
 | `CC_MEMORY_CAPTURE_CHILD` | unset | capture worker 子程序設為 `1`；wrapper 在 quick-kick 與注入前直接退出。 |
 
 ## 驗證與 rollback
