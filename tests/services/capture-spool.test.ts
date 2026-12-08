@@ -15,6 +15,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+
+// Pinned so a changed hash (which would move existing long-name spool dirs) fails loudly.
+const FINGERPRINT_A256 = '6c44e2c571fb6e95';
 import {
   DEFAULT_CAPTURE_SKIP_TOOLS,
   appendCaptureEvent,
@@ -147,7 +150,7 @@ describe('capture-spool append', () => {
 
   it('encodes segments reversibly so distinct ids never share a spool directory', () => {
     expect(sanitizeSpoolSegment('手機遠端控制')).toBe('_u624b_u6a5f_u9060_u7aef_u63a7_u5236');
-    expect(sanitizeSpoolSegment('a b/😀')).toBe('a_u0020b_u002f_u1f600');
+    expect(sanitizeSpoolSegment('a b/😀')).toBe('a_u0020b_u002f_ud83d_ude00');
     expect(sanitizeSpoolSegment('project-alpha')).toBe('project-alpha');
     expect(sanitizeSpoolSegment('AI_Copilot')).toBe('AI_Copilot');
     // Codex round-2 反例：`/` 與字面 `_u002f`、`.x`／`..x`／`_x`、前後空白
@@ -159,7 +162,13 @@ describe('capture-spool append', () => {
     expect(sanitizeSpoolSegment(' a ')).toBe('_u0020a_u0020');
     expect(sanitizeSpoolSegment('..')).toBe('_u002e.');
     expect(sanitizeSpoolSegment('')).toBe('unknown');
-    const inputs = ['/', '_u002f', '.x', '..x', '_x', ' a ', 'a', '..', '甲乙', '丙丁', 'x\\u002fy', '_u', '__u'];
+    const inputs = [
+      '/', '_u002f', '.x', '..x', '_x', ' a ', 'a', '..', '甲乙', '丙丁', 'x\\u002fy', '_u', '__u',
+      // 舊編碼（不定長 `_u` 碼位）會撞名的三組
+      'proj🚀', 'projὨ0',
+      '\u{1000}00', '\u{100000}',
+      '中a', '\u{4E2DA}',
+    ];
     expect(new Set(inputs.map(sanitizeSpoolSegment)).size).toBe(inputs.length);
   });
 
@@ -294,30 +303,95 @@ describe('capture-spool append', () => {
   });
 });
 
-describe('decodeSpoolSegment (best-effort, 4-hex-digit heuristic; Codex R1b high 1)', () => {
+describe('decodeSpoolSegment (fixed 4-hex UTF-16 code units, inverse of sanitizeSpoolSegment)', () => {
   it('round-trips ASCII, CJK, literal _u, leading dot, spaces (all BMP)', () => {
     for (const id of ['CC-memory', '手機遠端控制', '回收辨識_u測試', '.claude', 'a b/c', '_plain', '__', '_14_raw']) {
       expect(decodeSpoolSegment(sanitizeSpoolSegment(id))).toBe(id);
     }
   });
 
-  it('prefers BMP char + trailing hex letter over an astral reading (中a is far more common than U+4E2DA)', () => {
+  it('round-trips astral code points via surrogate pairs', () => {
+    for (const id of ['😀', '😀x', 'proj🚀', '\u{10FFFF}', '\u{10000}', 'CC記憶😀-a b🚀_u', '中a', '\u{4E2DA}', '\u{1000}00', '\u{100000}']) {
+      expect(decodeSpoolSegment(sanitizeSpoolSegment(id))).toBe(id);
+    }
+  });
+
+  it('encodes astral code points as two fixed-width surrogate escapes, BMP unchanged', () => {
+    expect(sanitizeSpoolSegment('😀')).toBe('_ud83d_ude00');
+    expect(sanitizeSpoolSegment('\u{10000}')).toBe('_ud800_udc00');
+    expect(sanitizeSpoolSegment('\u{10FFFF}')).toBe('_udbff_udfff');
     expect(sanitizeSpoolSegment('中a')).toBe('_u4e2da');
-    expect(decodeSpoolSegment('_u4e2da')).toBe('中a');
-    expect(decodeSpoolSegment(sanitizeSpoolSegment('回收demo'))).toBe('回收demo');
+    expect(sanitizeSpoolSegment('\u{4E2DA}')).toBe('_ud8f8_udeda');
+    expect(sanitizeSpoolSegment('\u{1000}00')).toBe('_u100000');
+    expect(sanitizeSpoolSegment('\u{100000}')).toBe('_udbc0_udc00');
+    expect(sanitizeSpoolSegment('proj🚀')).not.toBe(sanitizeSpoolSegment('projὨ0'));
   });
 
-  it('documents the non-injective cases: astral code points and U+1000+"00" vs U+100000 decode to the BMP reading', () => {
-    expect(sanitizeSpoolSegment('😀')).toBe('_u1f600');
+  it('decodes legacy variable-width astral names as 4 hex digits plus trailing text', () => {
     expect(decodeSpoolSegment('_u1f600')).toBe('\u1f600');
-    expect(sanitizeSpoolSegment('\u{1000}00')).toBe(sanitizeSpoolSegment('\u{100000}'));
-    expect(decodeSpoolSegment('_u100000')).toBe('\u{1000}00');
+    expect(decodeSpoolSegment('_u4e2da')).toBe('中a');
   });
 
-  it('leaves unknown, plain segments and lone surrogate escapes untouched', () => {
+  it('leaves unknown and plain segments untouched; a lone surrogate escape decodes to that code unit', () => {
     expect(decodeSpoolSegment('unknown')).toBe('unknown');
     expect(decodeSpoolSegment('CC-memory')).toBe('CC-memory');
     expect(decodeSpoolSegment('__')).toBe('__');
-    expect(decodeSpoolSegment('_ud800')).toBe('_ud800');
+    expect(decodeSpoolSegment('_ud800')).toBe('\ud800');
+  });
+});
+
+describe('sanitizeSpoolSegment length cap (long names shortened, never fail mkdir)', () => {
+  const MAX = 255;
+  const TAIL = /_uz[0-9a-f]{16}$/;
+
+  it('leaves every name whose encoded form fits in 255 characters unchanged (names that worked before keep their dir)', () => {
+    expect(sanitizeSpoolSegment('a'.repeat(MAX))).toBe('a'.repeat(MAX));
+    expect(sanitizeSpoolSegment('中'.repeat(42))).toBe('_u4e2d'.repeat(42));
+    expect(sanitizeSpoolSegment('😀'.repeat(21))).toBe('_ud83d_ude00'.repeat(21));
+  });
+
+  it('caps long encoded names at 255 characters with a _uz + 16-hex fingerprint', () => {
+    for (const id of ['a'.repeat(MAX + 1), 'a'.repeat(1000), '中'.repeat(43), '😀'.repeat(22), '😀'.repeat(200)]) {
+      const out = sanitizeSpoolSegment(id);
+      expect(out.length, id).toBeLessThanOrEqual(MAX);
+      expect(out, id).toMatch(TAIL);
+    }
+  });
+
+  it('cuts only at character boundaries, never inside a _uXXXX escape', () => {
+    expect(sanitizeSpoolSegment('中'.repeat(43))).toMatch(/^(_u4e2d){39}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('😀'.repeat(22))).toMatch(/^(_ud83d_ude00){19}_uz[0-9a-f]{16}$/);
+    expect(sanitizeSpoolSegment('a'.repeat(1000))).toMatch(/^a{236}_uz[0-9a-f]{16}$/);
+  });
+
+  it('keeps long names that share a prefix apart', () => {
+    const base = 'x'.repeat(300);
+    const inputs = [base, `${base}a`, `${base}b`, `a${base}`.slice(0, 300), `${'中'.repeat(50)}甲`, `${'中'.repeat(50)}乙`];
+    expect(new Set(inputs.map(sanitizeSpoolSegment)).size).toBe(inputs.length);
+  });
+
+  it('keeps mirror-image long names apart (forward and reverse fingerprints must not coincide)', () => {
+    // Codex 第 3 輪反例：正反兩段指紋同起始值時，左右對稱的名稱兩段相同，只剩 32 位保護。
+    const mirror = (mid: string): string => `${'中'.repeat(30)}甲${mid}甲${'中'.repeat(30)}`;
+    const a = sanitizeSpoolSegment(mirror('08l66l80'));
+    const b = sanitizeSpoolSegment(mirror('151oo151'));
+    expect(a).not.toBe(b);
+    const fingerprint = a.slice(-16);
+    expect(fingerprint.slice(0, 8)).not.toBe(fingerprint.slice(8));
+  });
+
+  it('never produces _uz for names that fit, so capped and uncapped names cannot collide', () => {
+    for (const id of ['_uz', 'a_uz0000000000000000', '_u', 'uz']) {
+      expect(sanitizeSpoolSegment(id)).not.toMatch(/_uz/);
+    }
+  });
+
+  it('keeps the fingerprint stable across versions (spool dirs must not move)', () => {
+    expect(sanitizeSpoolSegment('a'.repeat(256))).toBe(`${'a'.repeat(236)}_uz${FINGERPRINT_A256}`);
+  });
+
+  it('decodes the kept prefix and leaves the fingerprint as literal text', () => {
+    const decoded = decodeSpoolSegment(sanitizeSpoolSegment('中'.repeat(43)));
+    expect(decoded).toMatch(/^中{39}_uz[0-9a-f]{16}$/);
   });
 });
