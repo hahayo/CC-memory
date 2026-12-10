@@ -74,7 +74,7 @@ export interface MemoryIndexResult {
   subtitle: string | null;
   sessionId: string | null;
   discoveryTokens: number | null;
-  /** manual/rollup 用 createdAt；observation 用 observedAt */
+  /** manual 用 createdAt；rollup 優先 metadata.capture.occurred_at（無效才 createdAt）；observation 用 observedAt */
   occurredAt: Date;
 }
 

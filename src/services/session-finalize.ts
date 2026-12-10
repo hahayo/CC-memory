@@ -7,10 +7,22 @@ export interface FinalizeObservation {
   [key: string]: unknown;
 }
 
+/**
+ * observed_at 是資料庫的 `timestamptz::text`，整秒的值不帶小數（`12:00:00+00`），有毫秒的才帶（`12:00:00.001+00`）。
+ * 直接比字串會把 `.001` 排到整秒前面（`.` 的字碼小於 `+`）。這裡把小數補成固定 6 位再比。
+ * 不是這個格式的值原樣回傳。
+ */
+function observedAtSortKey(value: unknown): string {
+  const text = String(value);
+  const match = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(.*)$/.exec(text);
+  if (!match) return text;
+  return `${match[1]}.${(match[2] ?? '').padEnd(6, '0')}${match[3]}`;
+}
+
 /** Select decisions first, then recent evidence; present selected data chronologically. */
 export function buildFinalizeInput(observations: FinalizeObservation[], maxBytes: number) {
   const chronological = [...observations].sort((a, b) =>
-    String(a.observed_at).localeCompare(String(b.observed_at)) || a.id.localeCompare(b.id));
+    observedAtSortKey(a.observed_at).localeCompare(observedAtSortKey(b.observed_at)) || a.id.localeCompare(b.id));
   const selected = new Set<FinalizeObservation>();
   let bytes = 2;
   const encode = (row: FinalizeObservation) => neutralizePromptDelimiters(JSON.stringify(row));

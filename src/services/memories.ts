@@ -28,6 +28,7 @@ import {
 import { projectMemories, type Memory, type NewMemory } from '../db/schema.js';
 import { reservedExclusionCondition } from './scope-policy.js';
 import { keywordMatchSql } from '../utils/keyword-like.js';
+import { parseSourceTimestampMs } from './source-time.js';
 import {
   keywordObservationIndexCandidates,
   semanticObservationIndexCandidates,
@@ -770,7 +771,7 @@ function shouldIncludeObservations(): boolean {
   return (process.env.CC_MEMORY_INCLUDE_OBSERVATIONS ?? 'on').trim().toLowerCase() !== 'off';
 }
 
-function metadataCapture(memory: Memory): Record<string, unknown> | null {
+function metadataCapture(memory: Pick<Memory, 'metadata'>): Record<string, unknown> | null {
   const metadata = memory.metadata;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const capture = (metadata as { capture?: unknown }).capture;
@@ -793,7 +794,13 @@ function truncateIndexTitle(summary: string): string {
   return `${summary.slice(0, INDEX_TITLE_MAX_CHARS - 3)}...`;
 }
 
-function memoryOccurredAt(memory: Memory): Date {
+/**
+ * 記憶的「發生時間」：rollup 優先讀 metadata.capture.occurred_at（對話內容的最後時間，2026-12-10 起由
+ * capture worker 寫入；補舊帳時 created_at 是抽取當天），欄位缺漏或壞值才退回 created_at。
+ */
+export function memoryOccurredAt(memory: Pick<Memory, 'createdAt' | 'metadata'>): Date {
+  const occurredAt = parseSourceTimestampMs(metadataCapture(memory)?.occurred_at);
+  if (occurredAt !== null) return new Date(occurredAt);
   if (memory.createdAt instanceof Date) return memory.createdAt;
   return new Date(memory.createdAt ?? 0);
 }

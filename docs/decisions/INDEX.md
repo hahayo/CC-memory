@@ -6,6 +6,7 @@
 
 | ID | 狀態 | 日期 | 標題 | 決策卡 |
 |---|---|---|---|---|
+| `DEC-20261210T121833Z-observed-at-uses-transcript-time` | active | 2026-12-10 | observed_at 改用對話檔的時間，並加保護維持同場順序 | [開啟](./DEC-20261210T121833Z-observed-at-uses-transcript-time.md) |
 | `DEC-20261122T093907Z-switch-embedding-to-local-bge-m3` | active | 2026-11-22 | embedding 從 Gemini gemini-embedding-001 改用本機 bge-m3，並刪除未被使用的 observations HNSW 索引 | [開啟](./DEC-20261122T093907Z-switch-embedding-to-local-bge-m3.md) |
 | `DEC-20260903T183019Z-capture-worker-fresh-first-ordering` | active | 2026-09-03 | auto-capture worker 改為 fresh-first：最近有動的 session 先處理，並修掉 cursor 消失就從頭重來 | [開啟](./DEC-20260903T183019Z-capture-worker-fresh-first-ordering.md) |
 | `DEC-20260903T183019Z-session-start-inject-repo-only-and-enable` | active | 2026-09-03 | SessionStart 注入：DSN 一律讀 ~/.ccm-project-url、非 git 且無 marker 不注入、開關 CC_MEMORY_INJECT_RECENT 打開 | [開啟](./DEC-20260903T183019Z-session-start-inject-repo-only-and-enable.md) |
