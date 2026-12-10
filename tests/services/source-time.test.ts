@@ -214,10 +214,32 @@ describe('planWindowObservedAt', () => {
     const w1Max = Math.max(...w1.observedAtMs);
     const w2 = planWindowObservedAt({ ...base, ...none, previousOccurredMs: w1.occurredAtMs, sessionMaxObservedMs: w1Max, processingMs: P, offset: 3, count: 1 });
     expect(w2.occurredAtMs).toBe(P);
-    expect(w2.observedAtMs[0]).toBeGreaterThan(w1Max);
+    expect(w2.observedAtMs).toEqual([w1Max + 1]); // 直接接在既有最大值後面，同 tick 的 offset 不再疊一次
     const w2b = planWindowObservedAt({ ...base, transcriptMs: P - 5, spoolMs: null, previousOccurredMs: w1.occurredAtMs, sessionMaxObservedMs: w1Max, processingMs: P, offset: 3, count: 1 });
     expect(w2b.occurredAtMs).toBe(P);
-    expect(w2b.observedAtMs[0]).toBeGreaterThan(w1Max);
+    expect(w2b.observedAtMs).toEqual([w1Max + 1]); // 內容時間早於下限時也剛好落在下限上
+  });
+
+  it.each([
+    ['no content time (appended after existing rows)', null],
+    ['content time earlier than the existing rows', OCT],
+  ])('same tick, several windows with %s: rows stay consecutive, the gap does not grow', (_label, transcriptMs) => {
+    const perWindow = 3;
+    let sessionMax = DEC5;
+    let previousOccurredMs: number | null = null;
+    let offset = 0;
+    const all: number[] = [];
+    for (let window = 0; window < 6; window += 1) {
+      const plan = planWindowObservedAt({
+        transcriptMs, spoolMs: null, previousOccurredMs, sessionMaxObservedMs: sessionMax,
+        processingMs: Date.UTC(2026, 11, 10), offset, count: perWindow,
+      });
+      all.push(...plan.observedAtMs);
+      sessionMax = Math.max(...plan.observedAtMs);
+      previousOccurredMs = plan.occurredAtMs;
+      offset += perWindow; // capture-worker 在同一個 tick 內每窗累加筆數
+    }
+    expect(all).toEqual(Array.from({ length: 6 * perWindow }, (_unused, index) => DEC5 + 1 + index));
   });
 
   it('a window without any time between two dated windows stays between them (across ticks, offset reset)', () => {

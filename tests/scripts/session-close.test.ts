@@ -189,6 +189,13 @@ describe('local session close command', () => {
     } finally { closeSync(fd); }
   });
 
+  it('reports write-failed, not written, when the close marker cannot be written', () => {
+    const c = closeCase();
+    const spool = join(c.spoolRoot, 'demo', 'sess-1.jsonl');
+    mkdirSync(`${spool}.close`, { recursive: true }); // 記號的位置被一個資料夾佔住，最後一步寫入會失敗
+    expect(receipt(c.go())).toEqual({ written: false, reason: 'write-failed' });
+  });
+
   it('reports node-missing instead of blaming the payload', () => {
     const c = closeCase();
     const emptyBin = join(c.root, 'empty-bin'); mkdirSync(emptyBin);
