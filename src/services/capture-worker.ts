@@ -44,6 +44,7 @@ import { enrollFinalization, finalizeMarkerPath, finalizeQuietMs, finalizeSessio
 import { isSummaryDegraded, mergeGuardPending } from './summary-guard.js';
 import { readCompressedTranscript, readTranscriptSource } from './transcript-source.js';
 import { captureMaxWindowBytes, splitTranscriptRange, type TranscriptChunk } from './transcript-window.js';
+import { parseSourceTimestampMs, planWindowObservedAt, resolveWindowSourceTimes } from './source-time.js';
 
 const DEFAULT_SPOOL_DIR = join(homedir(), '.cache', 'cc-memory', 'spool');
 const DEFAULT_SPOOL_MAX_MB = 500;
@@ -170,6 +171,12 @@ interface CaptureMetadata {
   summary_guard_kept?: number;
   /** Rejected session_summary from the most recent guarded window, awaiting merge. Cleared on a non-guarded write. Object form since R4; old string form is read as {summary: <string>, decisions: [], next_steps: []}. */
   summary_guard_pending?: SummaryGuardPending;
+  /**
+   * 這場對話目前最晚的有效對話內容時間（ISO，2026-12-10 起）。不等於最後一筆觀察的 observed_at：
+   * 新窗口為了保序接在舊列後面時，兩者可以差很多。只由對話內容時間更新、只往後；
+   * memoryOccurredAt() 優先讀它。舊 rollup 沒有此欄位。
+   */
+  occurred_at?: string;
 }
 
 /** The shape stored in metadata.capture.summary_guard_pending. */
@@ -1189,6 +1196,7 @@ function existingCaptureMetadata(metadata: unknown): CaptureMetadata | null {
       ? { summary_guard_kept: record.summary_guard_kept }
       : {}),
     ...parseSummaryGuardPending(record.summary_guard_pending),
+    ...(parseSourceTimestampMs(record.occurred_at) !== null ? { occurred_at: record.occurred_at } : {}),
   };
 }
 
@@ -1381,6 +1389,30 @@ async function selectRollup(tx: DbClient, projectId: string, idempotencyKey: str
     `
   );
   return rows[0] ?? null;
+}
+
+/**
+ * 這場既有 active 觀察的最大 observed_at（毫秒），給 observed_at 的保序下限用。
+ * 必須在拿到同場寫入鎖之後呼叫。走 observations_session_idx (project_id, session_id, observed_at) 由後往前掃。
+ */
+async function selectSessionMaxObservedMs(tx: DbClient, projectId: string, sessionId: string): Promise<number | null> {
+  // epoch 毫秒（可能帶微秒小數）取 floor：floor + 1ms 仍嚴格晚於原值。
+  const rows = await executeRows<{ ms: number | string | null }>(
+    tx,
+    sql`
+      SELECT (extract(epoch FROM observed_at) * 1000)::float8 AS ms
+      FROM observations
+      WHERE project_id = ${projectId}
+        AND session_id = ${sessionId}
+        AND status = 'active'
+      ORDER BY observed_at DESC
+      LIMIT 1
+    `
+  );
+  const value = rows[0]?.ms;
+  if (value === null || value === undefined) return null;
+  const ms = Math.floor(Number(value));
+  return Number.isFinite(ms) ? ms : null;
 }
 
 async function insertRollup(
@@ -1624,6 +1656,10 @@ async function writeCaptureWindow(
 ): Promise<WriteWindowResult> {
   const summary = extraction.session_summary;
   const idempotencyKey = `capture:v05:${window.projectId}:${window.sessionId}`;
+  // 同一場對話一次只讓一個交易寫（交易結束自動放鎖）：背景服務與補舊帳若同時寫同一場，
+  // 兩邊會讀到同一個「既有最大 observed_at」而配出相同時間，後提交的也會用舊快照蓋掉 rollup metadata
+  // （含 occurred_at）。鎖要在讀 rollup 與時間下限之前拿。
+  await executeRows(tx, sql`SELECT pg_advisory_xact_lock(hashtextextended(${idempotencyKey}, 0))`);
   const existing = await selectRollup(tx, window.projectId, idempotencyKey);
   if (!existing) {
     // 交易內再擋一次：抽取前的 prior lookup 若剛好失敗（回 none），這裡是最後一道，
@@ -1677,6 +1713,17 @@ async function writeCaptureWindow(
 
   // Carry forward the existing guard counter so it accumulates across windows.
   const priorGuardKept = previousCapture?.summary_guard_kept ?? 0;
+
+  // observed_at 用對話內容時間（補舊帳不再寫成抽取當天）；floor／cap 規則見 source-time.ts。
+  const processingMs = window.processingTime.getTime();
+  const timePlan = planWindowObservedAt({
+    ...resolveWindowSourceTimes({ transcript: window.transcript, records: window.records, processingMs }),
+    previousOccurredMs: parseSourceTimestampMs(previousCapture?.occurred_at),
+    sessionMaxObservedMs: await selectSessionMaxObservedMs(tx, window.projectId, window.sessionId),
+    processingMs,
+    offset: window.observedAtOffset ?? 0,
+    count: extraction.observations.length,
+  });
 
   const baseCapture: CaptureMetadata = {
     ...finalizationMetadata(existing?.metadata),
@@ -1736,6 +1783,7 @@ async function writeCaptureWindow(
           ),
         }
       : {}),
+    ...(timePlan.occurredAtMs !== null ? { occurred_at: new Date(timePlan.occurredAtMs).toISOString() } : {}),
   };
 
   let rollupId = existing?.id ?? null;
@@ -1757,10 +1805,9 @@ async function writeCaptureWindow(
   }
 
   const insertedObservationIds: string[] = [];
-  const observedAtOffset = window.observedAtOffset ?? 0;
   for (let index = 0; index < extraction.observations.length; index += 1) {
     const observation = extraction.observations[index];
-    const observedAt = new Date(window.processingTime.getTime() + observedAtOffset + index);
+    const observedAt = new Date(timePlan.observedAtMs[index]);
     const observationEmbedding = await safeEmbedding(
       options.generateEmbedding,
       composeObservationEmbeddingText(observation),

@@ -282,3 +282,16 @@ it('still reports failed when the capture-state file exists but is corrupt', asy
     expect(reported).toEqual(['failed']);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it('orders a whole-second timestamp before the same second with milliseconds (timestamptz::text)', () => {
+  const rows = [
+    { id: 'b', type: 'decision', observed_at: '2026-10-17 12:00:00.001+00', narrative: 'second' },
+    { id: 'a', type: 'decision', observed_at: '2026-10-17 12:00:00+00', narrative: 'first' },
+    { id: 'c', type: 'decision', observed_at: '2026-10-17 12:00:00.0015+00', narrative: 'third' },
+  ];
+  const all = buildFinalizeInput(rows, 65_536);
+  expect(JSON.parse(all.text).map((row: { id: string }) => row.id)).toEqual(['a', 'b', 'c']);
+  // 只放得下一筆時保留最晚的那筆決策
+  const one = buildFinalizeInput(rows.slice(0, 2), Buffer.byteLength(JSON.stringify(rows[0])) + 3);
+  expect(JSON.parse(one.text).map((row: { id: string }) => row.id)).toEqual(['b']);
+});

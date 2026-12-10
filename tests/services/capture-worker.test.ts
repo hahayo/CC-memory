@@ -3726,11 +3726,17 @@ describe('capture worker DB-backed RED contracts', () => {
       rollupRows[0].id,
       rollupRows[0].id,
     ]);
+    // 2026-12-10：observed_at 用窗口內容時間（transcript 行 timestamp 2026-01-01T00:00:0N），
+    // 同 tick 多窗仍保留 observedAtOffset 毫秒遞增。
     expect(observationRows.map((row) => row.observedAt.toISOString())).toEqual([
-      processingTime.toISOString(),
-      new Date(processingTime.getTime() + 1).toISOString(),
-      new Date(processingTime.getTime() + 2).toISOString(),
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:01.001Z',
+      '2026-01-01T00:00:02.002Z',
     ]);
+    // occurred_at＝最晚的 transcript 內容時間（不含 offset 毫秒）
+    expect((rollupRows[0].metadata as { capture: { occurred_at?: string } }).capture.occurred_at).toBe(
+      '2026-01-01T00:00:02.000Z'
+    );
     expect(readState(harness).spool.cursor).toBe(statSync(spoolPath(harness)).size);
   });
 
@@ -4219,7 +4225,7 @@ describe('capture worker DB-backed RED contracts', () => {
     expect(observationRow.narrative).toContain(token);
   });
 
-  it('assigns strictly increasing observed_at values from window processing time, not transcript timestamps', async () => {
+  it('assigns strictly increasing observed_at values from window content time; a window without usable time follows the previous occurred_at', async () => {
     const harness = makeHarness();
     const transcriptSourceTimestamps = [
       '2026-01-01T00:00:00.000Z',
@@ -4275,19 +4281,111 @@ describe('capture worker DB-backed RED contracts', () => {
     const rows = await observations(sql, harness.projectId, harness.sessionId);
     expect(rows).toHaveLength(4);
     const observed = rows.map((row) => row.observedAt.toISOString());
+    // 第一窗：transcript 最晚的有效時間 2026-01-01T00:00:01；
+    // 第二窗：transcript 時間 2027 晚於 processingTime（時鐘錯亂）被略過；觸發它的是 Stop sentinel
+    // （沒有 timestamp）→ 接在這場既有最後一筆觀察後面 +1ms；occurred_at 不是內容時間，維持第一窗的值。
     expect(observed).toEqual([
-      firstProcessingTime.toISOString(),
-      new Date(firstProcessingTime.getTime() + 1).toISOString(),
-      secondProcessingTime.toISOString(),
-      new Date(secondProcessingTime.getTime() + 1).toISOString(),
+      '2026-01-01T00:00:01.000Z',
+      '2026-01-01T00:00:01.001Z',
+      '2026-01-01T00:00:01.002Z',
+      '2026-01-01T00:00:01.003Z',
     ]);
     for (let i = 1; i < rows.length; i += 1) {
       expect(rows[i].observedAt.getTime()).toBeGreaterThan(rows[i - 1].observedAt.getTime());
+      expect(rows[i].observedAt.getTime()).toBeLessThanOrEqual(secondProcessingTime.getTime());
     }
-    for (const timestamp of transcriptSourceTimestamps) {
-      expect(observed).not.toContain(timestamp);
-    }
-    expect(rows[2].observedAt.getTime()).toBeGreaterThan(rows[1].observedAt.getTime());
+    expect(observed).not.toContain(transcriptSourceTimestamps[2]);
+    const rollupRows = await rollups(sql, harness.projectId, harness.sessionId);
+    expect((rollupRows[0].metadata as { capture: { occurred_at?: string } }).capture.occurred_at).toBe(
+      '2026-01-01T00:00:01.000Z'
+    );
+  });
+
+  it('keeps new windows after existing rows that carry no occurred_at (old-code / processing-time rows in a mixed session)', async () => {
+    const harness = makeHarness();
+    // 第一窗沒有任何行時間、觸發的是沒有 timestamp 的 sentinel → 落在 processingTime（等同舊版寫法），不寫 occurred_at
+    const firstEnd = appendTranscriptEntries(harness.transcriptPath, [{ message: 'old code era A' }, { message: 'old code era B' }]);
+    await appendWindow(harness, { transcriptStart: 0, transcriptEnd: firstEnd, timestamp: '2026-12-05T00:00:00.000Z' });
+    const secondEnd = appendTranscriptEntries(harness.transcriptPath, [
+      { timestamp: '2026-10-17T01:20:00.000Z', message: 'after deploy, real October content' },
+    ]);
+    const llm = mockLlm([
+      rawExtraction({ summary: 'mixed first summary', observations: [observation('mixed old A', 'mixed old narrative A')] }),
+      rawExtraction({ summary: 'mixed second summary', observations: [observation('mixed new B', 'mixed new narrative B')] }),
+    ]);
+    const december = new Date('2026-12-05T00:00:00.000Z');
+    await expect(runWorker(harness, { db, llm, now: december })).resolves.toMatchObject({ processed: 1 });
+    expect((await rollups(sql, harness.projectId, harness.sessionId))[0].metadata.capture).not.toHaveProperty('occurred_at');
+
+    await appendWindow(harness, { transcriptStart: firstEnd, transcriptEnd: secondEnd, timestamp: '2026-12-10T00:00:00.000Z' });
+    await expect(runWorker(harness, { db, llm, now: new Date('2026-12-10T00:00:00.000Z') })).resolves.toMatchObject({ processed: 1 });
+
+    const rows = await observations(sql, harness.projectId, harness.sessionId);
+    expect(rows.map((row) => row.narrative)).toEqual(['mixed old narrative A', 'mixed new narrative B']);
+    expect(rows.map((row) => row.observedAt.toISOString())).toEqual(['2026-12-05T00:00:00.000Z', '2026-12-05T00:00:00.001Z']);
+    // rollup 仍記下真正的內容時間，供 memoryOccurredAt() 與回補腳本使用
+    expect((await rollups(sql, harness.projectId, harness.sessionId))[0].metadata.capture).toMatchObject({
+      occurred_at: '2026-10-17T01:20:00.000Z',
+    });
+  });
+
+  it('a slower writer still lands after rows another writer committed later than its sampled processing time', async () => {
+    const harness = makeHarness();
+    // 另一支程式（B）在 12:01:01 提交了一筆；本窗（A）的 processingTime 是更早取樣的 12:00:00
+    const firstEnd = appendTranscriptEntries(harness.transcriptPath, [{ message: 'writer B window' }]);
+    await appendWindow(harness, { transcriptStart: 0, transcriptEnd: firstEnd, timestamp: '2026-12-01T12:01:01.000Z' });
+    const secondEnd = appendTranscriptEntries(harness.transcriptPath, [
+      { timestamp: '2026-12-01T11:59:50.000Z', message: 'writer A window' },
+    ]);
+    const llm = mockLlm([
+      rawExtraction({ summary: 'slow first', observations: [observation('slow B', 'slow narrative B')] }),
+      rawExtraction({ summary: 'slow second', observations: [observation('slow A', 'slow narrative A')] }),
+    ]);
+    await expect(runWorker(harness, { db, llm, now: new Date('2026-12-01T12:01:01.000Z') })).resolves.toMatchObject({ processed: 1 });
+    await appendWindow(harness, { transcriptStart: firstEnd, transcriptEnd: secondEnd, timestamp: '2026-12-01T12:00:00.000Z' });
+    await expect(runWorker(harness, { db, llm, now: new Date('2026-12-01T12:00:00.000Z') })).resolves.toMatchObject({ processed: 1 });
+
+    const rows = await observations(sql, harness.projectId, harness.sessionId);
+    const byNarrative = new Map(rows.map((row) => [row.narrative, row.observedAt.toISOString()]));
+    // 既有列一律當下限，不拿任何時鐘去比：B 的列（比 A 的取樣晚 61 秒）仍排在前面
+    expect(byNarrative.get('slow narrative B')).toBe('2026-12-01T12:01:01.000Z');
+    expect(byNarrative.get('slow narrative A')).toBe('2026-12-01T12:01:01.001Z');
+  });
+
+  it('a clock-skewed future row still acts as the floor: later windows land after it (order over date)', async () => {
+    const harness = makeHarness();
+    const firstEnd = appendTranscriptEntries(harness.transcriptPath, [{ message: 'sane era' }]);
+    await appendWindow(harness, { transcriptStart: 0, transcriptEnd: firstEnd, timestamp: '2026-12-05T00:00:00.000Z' });
+    const secondEnd = appendTranscriptEntries(harness.transcriptPath, [{ message: 'row that will be corrupted' }]);
+    const thirdEnd = appendTranscriptEntries(harness.transcriptPath, [
+      { timestamp: '2026-10-17T01:20:00.000Z', message: 'real October content' },
+    ]);
+    const llm = mockLlm([
+      rawExtraction({ summary: 'skew first', observations: [observation('skew sane A', 'skew narrative A')] }),
+      rawExtraction({ summary: 'skew second', observations: [observation('skew bad B', 'skew narrative B')] }),
+      rawExtraction({ summary: 'skew third', observations: [observation('skew new C', 'skew narrative C')] }),
+    ]);
+    await expect(runWorker(harness, { db, llm, now: new Date('2026-12-05T00:00:00.000Z') })).resolves.toMatchObject({ processed: 1 });
+    await appendWindow(harness, { transcriptStart: firstEnd, transcriptEnd: secondEnd, timestamp: '2026-12-06T00:00:00.000Z' });
+    await expect(runWorker(harness, { db, llm, now: new Date('2026-12-06T00:00:00.000Z') })).resolves.toMatchObject({ processed: 1 });
+    // 模擬時鐘錯亂寫進來的壞列：observed_at 在未來
+    await sql`
+      UPDATE observations SET observed_at = '2027-06-01T00:00:00.000Z'
+      WHERE project_id = ${harness.projectId} AND session_id = ${harness.sessionId} AND narrative = 'skew narrative B'
+    `;
+
+    await appendWindow(harness, { transcriptStart: secondEnd, transcriptEnd: thirdEnd, timestamp: '2026-12-10T00:00:00.000Z' });
+    await expect(runWorker(harness, { db, llm, now: new Date('2026-12-10T00:00:00.000Z') })).resolves.toMatchObject({ processed: 1 });
+
+    const rows = await observations(sql, harness.projectId, harness.sessionId);
+    const byNarrative = new Map(rows.map((row) => [row.narrative, row.observedAt.toISOString()]));
+    // 不判斷壞值（2026-12-10 裁決）：新窗一律排在這場既有列之後，順序不亂；代價是日期跟著那筆壞列
+    expect(byNarrative.get('skew narrative A')).toBe('2026-12-05T00:00:00.000Z');
+    expect(byNarrative.get('skew narrative C')).toBe('2027-06-01T00:00:00.001Z');
+    // rollup 的 occurred_at 仍是真正的對話內容時間
+    expect((await rollups(sql, harness.projectId, harness.sessionId))[0].metadata.capture).toMatchObject({
+      occurred_at: '2026-10-17T01:20:00.000Z',
+    });
   });
 });
 
