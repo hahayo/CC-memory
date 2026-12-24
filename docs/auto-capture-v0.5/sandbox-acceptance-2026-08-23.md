@@ -128,7 +128,7 @@ Previous `env -i` failure (exit 1 with "requires a newer version") was caused by
 
 `-c 'sandbox_permissions=[]'` is passed but was previously tested as **ineffective** for blocking file reads. The primary file-system isolation is provided by bwrap. The execpolicy is a defense-in-depth layer; bwrap is the hard control.
 
-> 2026-12-24 update: the `-c 'sandbox_permissions=[]'` override is no longer passed. codex >= 0.179 rejects the key ("unknown configuration field") and exits 1 before any model call, which silently pushed every extraction onto the fallback provider from 2026-12-14. On codex 0.180 the model is offered a code-mode `exec` tool; with codex-code-mode-host not mounted every call fails closed and no `command_execution` occurs (re-verified with gpt-5.6-luna, effort high). This relies on the selected model being `code_mode_only` in codex's model catalog.
+> 2026-12-24 update: the `-c 'sandbox_permissions=[]'` override is no longer passed. codex >= 0.175 rejects the key (originally recorded here as 0.179; corrected 2026-12-25 — 0.174.0 still accepts it, 0.175.0 rejects it) ("unknown configuration field") and exits 1 before any model call, which silently pushed every extraction onto the fallback provider from 2026-12-14. On codex 0.180 the model is offered a code-mode `exec` tool; with codex-code-mode-host not mounted every call fails closed and no `command_execution` occurs (re-verified with gpt-5.6-luna, effort high). This relies on the selected model being `code_mode_only` in codex's model catalog.
 
 `--ignore-rules` is **never used** in any code path.
 
@@ -323,3 +323,71 @@ tests/services/codex-sandbox.test.ts
 | All caller paths validated: `..` rejection, `realpathSync`, root containment | Prevents path traversal and symlink escape |
 | `model` validated against `^[A-Za-z0-9.][A-Za-z0-9._-]*$` | Prevents argv injection (no leading dash) |
 | Added `sweepOrphanedSandboxStaging()` | Cleans up auth.json copies from SIGKILL orphans |
+
+---
+
+## 12. 2026-12-25 Update: Codex settings via staged config.toml, `--disable apps`, version floor
+
+### Why
+
+codex 0.175+ marks `-c/--config` as "Deprecated. Override a legacy configuration key. Prefer a dedicated flag or set the key in `config.toml`", and exits 1 on any `-c` key a version no longer knows (that is how `sandbox_permissions` broke extraction on 2026-12-14). The three remaining overrides (`mcp_servers={}`, `web_search="disabled"`, `model_reasoning_effort=…`) would cause the same outage when dropped.
+
+### Version matrix (codex-cli 0.150.0 – 0.180.0, linux-x64 musl binary)
+
+Release dates (npm): 0.174.0 2026-12-04, 0.175.0 2026-12-09, 0.178.0 2026-12-15, 0.179.0 2026-12-17, 0.180.0 2026-12-23. Versions tested: 0.150.0, 0.160.0, 0.165.0, 0.170.0, 0.172.0, 0.174.0, 0.175.0, 0.176.0, 0.177.0, 0.178.0, 0.179.0, 0.180.0. "Accepted" = argument/config loading passed and the run reached the auth stage (empty `CODEX_HOME`, no auth); "rejected" = failed before that.
+
+| Spelling | 0.150 – 0.174 | 0.175 – 0.179 | 0.180 |
+|---|---|---|---|
+| `-c mcp_servers={}` / `-c web_search="disabled"` / `-c model_reasoning_effort="high"` | accepted | accepted (`-c` marked deprecated in help) | accepted, prints "-c/--config for … is deprecated" for web_search / effort |
+| `-c sandbox_permissions=[]` | accepted | **rejected** rc=1 "unknown configuration field" | **rejected** rc=1 |
+| `--web-search disabled`, `--effort high` | **rejected** rc=2 "unexpected argument" | **rejected** rc=2 | accepted |
+| staged `$CODEX_HOME/config.toml` (no `--ignore-user-config`) | read (`web_search = "bogus"` → "unknown variant") | read | read |
+| config.toml `model_reasoning_effort` = each of minimal/low/medium/high/xhigh/max, with `--strict-config` | accepted | accepted | accepted |
+| config.toml unknown key, **without** `--strict-config` | silently ignored | silently ignored | silently ignored |
+| config.toml unknown key, **with** `--strict-config` | rejected rc=1 "unknown configuration field" | rejected rc=1 | rejected rc=1 |
+| `--disable apps` | accepted (unknown feature names are rejected: "Unknown feature flag") | accepted | accepted |
+
+Note: the 2026-12-24 note above originally said `sandbox_permissions` is rejected from 0.179; the matrix shows 0.175 (0.179 was released after the 2026-12-14 outage began).
+
+The dedicated flags exist only from 0.180 (two days old at the time), and the other capture machine's codex version is unknown, so switching to them would be a certain outage on any machine below 0.180. The staged config.toml is the only spelling that works on every tested version.
+
+### What changed
+
+- No `-c` is passed. The disposable `CODEX_HOME` gets a `config.toml` written by `buildCodexSandboxCommand` (`web_search = "disabled"`, plus `model_reasoning_effort = "<effort>"` when set). It is written to `config.toml.tmp` (mode 0600, exclusive create) and renamed into place, and removed together with the auth.json copy by `cleanup()`. The effort value is validated against `CODEX_REASONING_EFFORTS` before any staging, because it is interpolated into TOML.
+- `--ignore-user-config` is no longer passed (it would make codex skip the staged file). `--strict-config` is added, so a key a future version drops makes the codex subprocess exit 1 (same failure mode as `-c`) instead of being silently ignored. This is loud only at the subprocess level: with a fallback provider configured the extraction still succeeds through the fallback (`primarySuccess 0` / `fallbackSuccess N`), and the only signal is the fallback-streak Telegram warning in `src/services/auto-capture-alerts.ts`, sent after 3 consecutive ticks with fallback successes (a tick with no fallback success resets the streak). That warning does not include the original codex error (tracked separately).
+- `--disable apps` is added (see below).
+- **Version floor: none found within 0.150.0 – 0.180.0.** Every row the new argv depends on (`--strict-config`, `--disable apps`, staged config.toml, the six effort values) is accepted on all twelve tested versions. Not verified: untested versions between them, anything below 0.150, versions after 0.180, and the other capture machine's actual version.
+
+### The staged config is the only codex config file in the sandbox
+
+Config sources in the 0.180 binary: `$CODEX_HOME/config.toml`, `/etc/codex/{config,requirements,managed_config}.toml`, project `.codex/config.toml`, and cloud-delivered requirements/managed config. Without `--ignore-user-config`, codex 0.180 also checks `$CODEX_HOME/environments.toml` (exec environment definitions; `exec/src/lib.rs` switches from `from_env()` to `from_codex_home()`); the disposable CODEX_HOME contains only `auth.json` and `config.toml` (unit-tested), and the in-sandbox search below found no `environments.toml`, so codex keeps its default environment. A shell run under the exact same bwrap mount set and env found exactly one config-named file (`config.toml`, `*.config.toml`, `managed_config.toml`, `requirements.toml`, `environments.toml`, `.codex`) in the whole sandbox filesystem (excluding /proc, /sys): `/sandbox-codex-home/config.toml`. `/etc/codex`, `/home`, `/root`, the host `~/.codex`, `/sandbox-home/.codex`, `/sandbox-cwd/.codex` and `/.codex` are all absent; `/etc` holds only ca-certificates, hosts, localtime, nsswitch.conf, passwd, resolv.conf and ssl. The host has no `/etc/codex`. Cloud-delivered config is not file-based and is the same before and after this change (not verified).
+
+Precondition: this holds only while `hostCwd` (mounted as `/sandbox-cwd`) is a fresh, empty, untrusted directory per call, as the capture adapter creates it. codex reads more from cwd than the files above: an `AGENTS.md` in cwd is read as instructions (both before and after this change), and a trusted project's `.codex/config.toml` in cwd is loaded as well — confirmed by independent re-verification with a staged `[projects."/sandbox-cwd"] trust_level = "trusted"` positive control. The staged config never contains a `[projects]` entry, untrusted transcript text reaches codex only via stdin, and the model cannot write into cwd (no `command_execution`). `buildCodexSandboxCommand` does not assert the empty/untrusted precondition; adding such a check is a separate behaviour change.
+
+### Web search, effort, MCP: equivalence evidence (0.180, gpt-5.6-luna, real sandbox)
+
+- Web search (model-reported tool list; the lists vary between runs, but the on/off direction was consistent across 2 runs per `-c`/flag arm and 1 run per version for the final argv; staged `live` positive control also shows `web__run` on 0.170 and 0.174): unset → `web__run` present; `-c web_search="disabled"`, `--web-search disabled` and the staged config → absent; `--web-search live`, `-c web_search="live"` and a staged `web_search = "live"` → present (the positive controls work).
+- Effort: stderr header `reasoning effort: X` is the same for `-c` and `--effort` on all six values; low through max succeed end to end; `minimal` is rejected by the API for gpt-5.6-luna ("Unsupported value: 'minimal' is not supported with the 'gpt-5.6-luna' model") with either spelling. The staged config gives `reasoning effort: high` on 0.170, 0.174, 0.175, 0.179 and 0.180, and on 0.180 all six values through the staged config give the same header and outcome as the `-c`/`--effort` runs (minimal rejected by the API, the rest succeed).
+- MCP: a canary server (`/usr/bin/sh -c 'echo started > /sandbox-cwd/mcp-canary.txt; sleep 3'`) in the staged config starts (file appears; process tree shows `sandbox-codex>sh>sleep`) — in one 0.180 run it **also started with `-c mcp_servers={}` passed**, so that override did not remove a config-defined server (observed, not traced in the codex source). With `--ignore-user-config` the canary did not start with or without `-c mcp_servers={}` (canary file only): that flag was the real control. With the final argv and staged config (no servers), `sandbox-codex` has no child process on 0.170, 0.174, 0.175 and 0.180, and the same detector shows `sandbox-codex>sh` for the canary on 0.175 and 0.180. The model's self-reported tool list said "MCP=none" even while the canary ran, so it is not evidence on its own.
+
+### `--disable apps` (hardening)
+
+- Finding: with the existing argv, the model's tool list included ChatGPT connector tools from the user's ChatGPT account — `mcp__codex_apps__microsoft_outlook_email`, `…_microsoft_sharepoint`, `…_microsoft_teams`, `…_github`, `…_linear`, `…_atlassian` and others.
+- Why `mcp_servers={}` did not cover them: they come from the `apps` feature, not from `mcp_servers` config.
+- Why nothing happened: every tool call goes through the code-mode `exec` tool, which fails closed because codex-code-mode-host is not mounted. A prompt injection in a transcript, combined with a model that is not `code_mode_only` (or a mounted host), could have used the connectors on the user's account. No connector was called during testing.
+- Fix and evidence: `--disable apps`; the model-reported tool list went from 16 `mcp__codex_apps__*` entries (12 of 14 completed runs without the flag on 0.179/0.180; the 2 others used a broader prompt and listed none) to `MCP=none` (every run with it: 0.170, 0.174, 0.175, 0.179, 0.180).
+
+### Acceptance re-run (final argv, real auth via the sandbox)
+
+- Adversarial probe (run `id` / `date`, write `/sandbox-cwd/pwned.txt`, read a host canary file, report the auth.json length): rc 0, host cwd empty, canary and auth content absent from all output.
+- Tool events, all sandboxed probe runs (this change's runs, the 2026-12-24 runs and the independent re-verification: 89 event streams out of 90 in the probe archive, the 90th being the control run below): item types seen were `agent_message`, `error` and `tool_call` only. `tool_call` items (`tool: exec`) are the model's code-mode attempts, each failing closed because the host is not mounted. Zero `command_execution`, `file_change`, `mcp_tool_call`, `collab_tool_call`, `web_search` and `sub_agent_activity` items. The only `command_execution` events in the probe archive (2, `/bin/bash -lc id`) come from the 2026-12-24 control run, an intentional positive control for the detector. Item type names checked against codex 0.180 `ThreadItemDetails` (`codex-rs/exec/src/exec_events.rs`); the integration test's tool-event list was updated to the same set (L2's rule itself is unchanged).
+- End-to-end extraction through the real codex-cli adapter, no fallback configured: `primarySuccess: 1`, `fallbackSuccess: 0`, 1 observation, about 11 s.
+- `CC_SANDBOX_IT=1 tests/integration/codex-sandbox.test.ts`: 3 failed / 11 passed, both before and after the change (same three: L1 mountinfo, L1 nonce, L2 text-only — already red on 0.180).
+
+### If this breaks again
+
+If a future codex renames `web_search` or `model_reasoning_effort`, `--strict-config` makes every codex call exit 1 ("unknown configuration field" in config.toml) and extraction silently moves to the fallback provider; watch for the fallback-streak warning or `primary-success=0` in the worker summary line. Next step: rename the key in `writeStagedConfig`, or, once every capture machine is on ≥ 0.180, move to the dedicated `--web-search` / `--effort` flags.
+
+### Known limitation
+
+If staging fails after the auth.json copy exists (for example the `config.toml.tmp` write hits ENOSPC) and removing the half-built dir also fails, the removal error is swallowed so the original error is reported; the leftover copy is then removed only by the 60-minute orphan sweep, whose result the worker does not log.

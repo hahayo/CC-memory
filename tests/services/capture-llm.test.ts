@@ -1577,11 +1577,22 @@ describe('codex-cli extraction subprocess contract', () => {
     expect(capturedOpts[0].hostCwd).toMatch(/ccm-codex-cwd/);
   });
 
-  it('passes mcp_servers={} and web_search="disabled" via sandbox args', async () => {
-    // These flags are baked into buildCodexSandboxCommand (contract a).
-    // Adapter must NOT add them again. Verify the adapter passes sandbox
-    // command/args verbatim without appending codex flags.
-    const { builder } = mockSandboxBuilder();
+  it('passes the sandbox command/args verbatim (codex settings live in the sandbox)', async () => {
+    // Web search off, effort, no MCP servers and `--disable apps` are all
+    // owned by buildCodexSandboxCommand (staged config.toml + argv; covered
+    // in codex-sandbox.test.ts). Adapter must NOT add codex flags itself.
+    const sandboxArgs = [
+      '--sandbox-arg', '--', '/sandbox-codex', 'exec', '--model', 'gpt-5.6-luna',
+      '--ephemeral', '--skip-git-repo-check', '--strict-config', '--disable', 'apps',
+      '-s', 'read-only', '-C', '/sandbox-cwd', '--output-schema', '/sandbox-out/schema.json',
+      '-o', '/sandbox-out/result.json', '-',
+    ];
+    const sandboxEnv = { PATH: '/usr/bin:/usr/local/bin' };
+    // Independent copies: an adapter that mutated the builder's arrays in
+    // place would change these originals too, so compare against copies.
+    const expectedArgs = [...sandboxArgs];
+    const expectedEnv = { ...sandboxEnv };
+    const { builder } = mockSandboxBuilder({ args: sandboxArgs, env: sandboxEnv });
     const { runner, calls } = codexRunner({ resultJson: extractionJson() });
     const adapter = createCaptureLlmAdapter(codexAdapterOptions({
       runner,
@@ -1590,11 +1601,11 @@ describe('codex-cli extraction subprocess contract', () => {
 
     await adapter.extract(request());
 
-    // The command and args should be exactly what the sandbox returned
+    // Exactly what the sandbox returned: no additions, omissions or reordering.
+    expect(calls).toHaveLength(1);
     expect(calls[0].command).toBe('/usr/bin/bwrap');
-    expect(calls[0].args).toEqual(
-      expect.arrayContaining(['--sandbox-arg', '--', 'codex', 'exec'])
-    );
+    expect(calls[0].args).toEqual(expectedArgs);
+    expect(calls[0].env).toEqual(expectedEnv);
   });
 
   it('never passes --ignore-rules', async () => {
