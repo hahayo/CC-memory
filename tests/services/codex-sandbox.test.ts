@@ -6,14 +6,25 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-// Fault injection for the staged-config write. Pass-through unless a test
-// sets `failStagedConfigWrite`, so fixtures keep using the real fs.
-const fsFault = vi.hoisted(() => ({ failStagedConfigWrite: false }));
+// fs instrumentation, pass-through by default so fixtures use the real fs:
+//   - failStagedConfigWrite: throw ENOSPC when writing config.toml.tmp
+//   - writes: every path given to mkdirSync / copyFileSync / writeFileSync
+//     (lets a test prove nothing was ever created, not just cleaned up)
+const fsFault = vi.hoisted(() => ({ failStagedConfigWrite: false, writes: [] as string[] }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
     ...actual,
+    mkdirSync: ((...args: Parameters<typeof actual.mkdirSync>) => {
+      fsFault.writes.push(String(args[0]));
+      return actual.mkdirSync(...args);
+    }) as typeof actual.mkdirSync,
+    copyFileSync: ((...args: Parameters<typeof actual.copyFileSync>) => {
+      fsFault.writes.push(String(args[1]));
+      return actual.copyFileSync(...args);
+    }) as typeof actual.copyFileSync,
     writeFileSync: ((...args: Parameters<typeof actual.writeFileSync>) => {
+      fsFault.writes.push(String(args[0]));
       if (fsFault.failStagedConfigWrite && String(args[0]).endsWith('config.toml.tmp')) {
         throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' });
       }
@@ -60,6 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   fsFault.failStagedConfigWrite = false;
+  fsFault.writes.length = 0;
   try {
     rmSync(testRoot, { recursive: true, force: true });
   } catch { /* best-effort */ }
@@ -343,6 +355,8 @@ describe('isCodexReasoningEffort', () => {
 // buildCodexSandboxCommand hard-requires /usr/bin/bwrap to be readable.
 describe.skipIf(!existsSync('/usr/bin/bwrap'))('codex exec argv', () => {
   interface Built {
+    /** bwrap options (everything before the `--` separator). */
+    bwrapArgs: string[];
     codexArgs: string[];
     /** Host path of the disposable CODEX_HOME copy (bound to /sandbox-codex-home). */
     codexHomeCopy: string;
@@ -374,12 +388,19 @@ describe.skipIf(!existsSync('/usr/bin/bwrap'))('codex exec argv', () => {
       timeoutMs: 30000,
       stagingRoot: join(testRoot, 'staging'),
     });
-    const codexHomeCopy = cmd.args[cmd.args.indexOf('/sandbox-codex-home') - 1];
+    // The host dir codex really uses: the single mount whose target is the
+    // path that --setenv CODEX_HOME points at (asserted in its own test).
+    const bindIdx = cmd.args.findIndex(
+      (a, i) => a === '--bind' && cmd.args[i + 2] === '/sandbox-codex-home',
+    );
+    if (bindIdx < 0) throw new Error('no --bind <host> /sandbox-codex-home');
+    const codexHomeCopy = cmd.args[bindIdx + 1];
     const configPath = join(codexHomeCopy, 'config.toml');
     const config = existsSync(configPath)
       ? { text: readFileSync(configPath, 'utf-8'), mode: statSync(configPath).mode & 0o777 }
       : null;
     return {
+      bwrapArgs: cmd.args.slice(0, cmd.args.indexOf('--')),
       codexArgs: cmd.args.slice(cmd.args.indexOf('--') + 1),
       codexHomeCopy,
       config,
@@ -460,7 +481,29 @@ describe.skipIf(!existsSync('/usr/bin/bwrap'))('codex exec argv', () => {
   // inject keys (e.g. an mcp_servers entry). Reject it before any staging.
   it('rejects an unknown reasoning effort before creating any staging dir', async () => {
     await expect(buildWithFixture('high"\nmcp_servers.x.command = "sh')).rejects.toThrow(/reasoning effort/i);
-    expect(readdirSync(join(testRoot, 'staging'))).toEqual([]);
+    const staging = join(testRoot, 'staging');
+    // Never created (not created-then-removed): no fs write under staging.
+    expect(fsFault.writes.filter((w) => w.startsWith(`${staging}/`))).toEqual([]);
+    expect(readdirSync(staging)).toEqual([]);
+  });
+
+  // config.toml is only honoured if codex's CODEX_HOME is the dir it was
+  // written to: exactly one mount targets /sandbox-codex-home, it comes from
+  // the staging root, and CODEX_HOME is set to that mount target.
+  it('binds the staged codex-home (with config.toml) exactly where CODEX_HOME points', async () => {
+    const b = await buildWithFixture('high');
+    const target = '/sandbox-codex-home';
+    const setenvs = b.bwrapArgs
+      .map((a, i) => (a === '--setenv' && b.bwrapArgs[i + 1] === 'CODEX_HOME' ? b.bwrapArgs[i + 2] : null))
+      .filter((v) => v !== null);
+    expect(setenvs).toEqual([target]);
+    const mountsToTarget = b.bwrapArgs
+      .map((a, i) => (/^--(ro-)?bind(-try)?$/.test(a) && b.bwrapArgs[i + 2] === target ? [a, b.bwrapArgs[i + 1]] : null))
+      .filter((v) => v !== null);
+    expect(mountsToTarget).toEqual([['--bind', b.codexHomeCopy]]);
+    expect(b.codexHomeCopy.startsWith(`${join(testRoot, 'staging')}/`)).toBe(true);
+    expect(existsSync(join(b.codexHomeCopy, 'config.toml'))).toBe(true);
+    await b.cleanup();
   });
 
   // A failure after the auth.json copy exists must not leave that copy

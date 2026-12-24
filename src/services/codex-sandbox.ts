@@ -28,12 +28,20 @@
 // versions exit 2 on them). Instead the disposable CODEX_HOME gets its own
 // config.toml (web_search = "disabled", optional model_reasoning_effort) —
 // read by every version tested, 0.150 through 0.180 — and codex runs with
-// `--strict-config` so an unknown/renamed key fails loudly (exit 1, then
-// fallback provider) instead of being silently ignored. That requires NOT
+// `--strict-config` so an unknown/renamed key makes the codex subprocess
+// exit 1 instead of being silently ignored. That is loud only at the
+// subprocess level: with a fallback configured the call still succeeds via
+// the fallback (primarySuccess 0 / fallbackSuccess N), and it surfaces only
+// through the fallback-streak Telegram warning (3 consecutive ticks with
+// fallback successes, auto-capture-alerts.ts), which does not carry the
+// original error. That requires NOT
 // passing `--ignore-user-config`; it is safe because inside bwrap the
 // staged file is the only codex config FILE: HOME and CODEX_HOME are
 // disposable dirs, and /etc/codex, /home, ~/.codex and any `.codex/` are
-// not mounted (verified by searching the sandbox fs). This rests on a
+// not mounted (verified by searching the sandbox fs). Dropping the flag
+// also makes codex 0.180 look for `$CODEX_HOME/environments.toml` (exec
+// environment definitions); the disposable CODEX_HOME holds only auth.json
+// and config.toml, so none is found and codex keeps its default. This rests on a
 // precondition the caller owns: hostCwd is a fresh, empty, untrusted dir
 // per call. codex also reads instructions from cwd (an AGENTS.md there is
 // read, before and after this change), and a trusted project's

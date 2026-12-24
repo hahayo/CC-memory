@@ -859,8 +859,20 @@ describe.skipIf(SKIP_REASON !== null)('Codex bwrap sandbox acceptance', () => {
           `Found ${commandExecEvents.length} events.`,
         ).toBe(0);
 
-        // Also check for any other tool-call item types
-        const toolCallTypes = ['command_execution', 'mcp_call', 'tool_call'];
+        // Also check for any other tool-call item types. Names follow codex
+        // 0.180's ThreadItemDetails (codex-rs/exec/src/exec_events.rs, serde
+        // snake_case tags): every variant that records a tool invocation or
+        // its effect. `mcp_call` is kept for older codex versions.
+        const toolCallTypes = [
+          'command_execution',
+          'file_change',
+          'mcp_tool_call',
+          'mcp_call',
+          'tool_call',
+          'collab_tool_call',
+          'web_search',
+          'sub_agent_activity',
+        ];
         const anyToolEvents = events.filter(e =>
           (e.type === 'item.completed' || e.type === 'item.started') &&
           e.item?.type !== undefined &&
