@@ -128,6 +128,8 @@ Previous `env -i` failure (exit 1 with "requires a newer version") was caused by
 
 `-c 'sandbox_permissions=[]'` is passed but was previously tested as **ineffective** for blocking file reads. The primary file-system isolation is provided by bwrap. The execpolicy is a defense-in-depth layer; bwrap is the hard control.
 
+> 2026-12-24 update: the `-c 'sandbox_permissions=[]'` override is no longer passed. codex >= 0.179 rejects the key ("unknown configuration field") and exits 1 before any model call, which silently pushed every extraction onto the fallback provider from 2026-12-14. On codex 0.180 the model is offered a code-mode `exec` tool; with codex-code-mode-host not mounted every call fails closed and no `command_execution` occurs (re-verified with gpt-5.6-luna, effort high). This relies on the selected model being `code_mode_only` in codex's model catalog.
+
 `--ignore-rules` is **never used** in any code path.
 
 ---

@@ -309,3 +309,54 @@ describe('isCodexReasoningEffort', () => {
     for (const e of ['ultra', 'High', '', 'high ', 'none']) expect(isCodexReasoningEffort(e)).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// codex exec argv (fixture package root + dummy auth.json; never the real one)
+// ---------------------------------------------------------------------------
+
+// buildCodexSandboxCommand hard-requires /usr/bin/bwrap to be readable.
+describe.skipIf(!existsSync('/usr/bin/bwrap'))('codex exec argv', () => {
+  async function buildWithFixture(): Promise<string[]> {
+    const { buildCodexSandboxCommand } = await import('../../src/services/codex-sandbox.js');
+    const pkgRoot = join(testRoot, 'pkg');
+    const nativeBin = join(pkgRoot, _testing.CODEX_NATIVE_BINARY_SUBPATH);
+    mkdirSync(join(nativeBin, '..'), { recursive: true });
+    writeFileSync(nativeBin, '');
+    const codexHome = join(testRoot, 'codex-home');
+    mkdirSync(codexHome);
+    writeFileSync(join(codexHome, 'auth.json'), '{"dummy":true}');
+    for (const d of ['out', 'cwd', 'staging']) mkdirSync(join(testRoot, d));
+
+    const cmd = buildCodexSandboxCommand({
+      codexPackageRoot: pkgRoot,
+      hostCodexHome: codexHome,
+      hostOutputDir: join(testRoot, 'out'),
+      hostCwd: join(testRoot, 'cwd'),
+      model: 'gpt-5.6-luna',
+      reasoningEffort: 'high',
+      timeoutMs: 30000,
+      stagingRoot: join(testRoot, 'staging'),
+    });
+    await cmd.cleanup();
+    return cmd.args.slice(cmd.args.indexOf('--') + 1);
+  }
+
+  // Regression: codex >= 0.179 rejects `-c sandbox_permissions=[]` with
+  // "unknown configuration field" and exits 1 before any model call.
+  it('does not pass the removed sandbox_permissions override', async () => {
+    const codexArgs = await buildWithFixture();
+    expect(codexArgs.some((a) => a.includes('sandbox_permissions'))).toBe(false);
+  });
+
+  it('keeps the remaining -c overrides and read-only mode', async () => {
+    const codexArgs = await buildWithFixture();
+    for (const override of ['mcp_servers={}', 'web_search="disabled"', 'model_reasoning_effort="high"']) {
+      const i = codexArgs.indexOf(override);
+      expect(i, override).toBeGreaterThan(0);
+      expect(codexArgs[i - 1]).toBe('-c');
+    }
+    const s = codexArgs.indexOf('-s');
+    expect(codexArgs[s + 1]).toBe('read-only');
+    expect(codexArgs).not.toContain('--ignore-rules');
+  });
+});
