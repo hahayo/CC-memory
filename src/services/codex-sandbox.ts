@@ -2,11 +2,24 @@
 //
 // Phase 2: bubblewrap sandbox for codex exec subprocess.
 //
-// Design: OS-level file-system isolation via bwrap (bubblewrap) +
-// deny-all execpolicy via `-c sandbox_permissions=[]`. The sandbox
-// runs codex in **pure text mode** (no codex-code-mode-host binary
-// mounted), so the model has no shell/command tools at all. This
-// eliminates the attack chain: shell + auth.json + DNS + egress.
+// Design: OS-level file-system isolation via bwrap (bubblewrap). The
+// sandbox runs codex in **pure text mode** (no codex-code-mode-host
+// binary mounted), so the model cannot execute shell/commands. On codex
+// 0.180 the model is still offered a code-mode `exec` tool, but every call
+// fails closed ("failed to spawn code-mode host ... host executable was
+// not found"); no command_execution happens. This eliminates the attack
+// chain: shell + auth.json + DNS + egress.
+//
+// Premise (verified 2026-12-24 with gpt-5.6-luna only): the selected model
+// is `code_mode_only` in codex's model catalog, so its only tools go
+// through the unmounted host. A model without that tool mode may be offered
+// direct exec tools; re-verify before pointing CC_CAPTURE_CODEX_MODEL at one.
+//
+// bwrap is the hard control; codex's own sandbox flags are not relied on.
+// The legacy `-c sandbox_permissions=[]` override was removed: it was
+// already recorded as ineffective for blocking reads in the 2026-08-23
+// acceptance run, and codex >= 0.179 rejects the key outright
+// ("unknown configuration field"), exiting 1 before any model call.
 //
 // Security invariants:
 //   1. No host secret files are readable inside the sandbox.
@@ -359,8 +372,9 @@ export function buildCodexSandboxCommand(opts: CodexSandboxOptions): CodexSandbo
     '--ro-bind', codexNativeBinary, SANDBOX_CODEX_BIN,
 
     // NOTE: codex-code-mode-host is intentionally NOT mounted.
-    // Without it, codex runs in pure text mode — the model has no
-    // shell/command tools. This breaks the attack chain:
+    // Without it, codex runs in pure text mode — the model cannot execute
+    // shell/commands (its code-mode `exec` tool fails closed). This breaks
+    // the attack chain:
     // shell + auth.json + DNS + egress → exfiltration.
     // The residual risk is that model text output may reference auth.json
     // contents, but output only reaches the -o file and is schema-validated.
@@ -401,7 +415,6 @@ export function buildCodexSandboxCommand(opts: CodexSandboxOptions): CodexSandbo
     '-s', 'read-only',
     '-c', 'mcp_servers={}',
     '-c', 'web_search="disabled"',
-    '-c', 'sandbox_permissions=[]',
     ...(opts.reasoningEffort ? ['-c', `model_reasoning_effort="${opts.reasoningEffort}"`] : []),
     '-C', SANDBOX_CWD,
     '--output-schema', join(SANDBOX_OUT, 'schema.json'),
