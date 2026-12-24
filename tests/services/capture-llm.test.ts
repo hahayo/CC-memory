@@ -1577,10 +1577,10 @@ describe('codex-cli extraction subprocess contract', () => {
     expect(capturedOpts[0].hostCwd).toMatch(/ccm-codex-cwd/);
   });
 
-  it('passes mcp_servers={} and web_search="disabled" via sandbox args', async () => {
-    // These flags are baked into buildCodexSandboxCommand (contract a).
-    // Adapter must NOT add them again. Verify the adapter passes sandbox
-    // command/args verbatim without appending codex flags.
+  it('passes the sandbox command/args verbatim (codex settings live in the sandbox)', async () => {
+    // Web search off, effort, no MCP servers and `--disable apps` are all
+    // owned by buildCodexSandboxCommand (staged config.toml + argv; covered
+    // in codex-sandbox.test.ts). Adapter must NOT add codex flags itself.
     const { builder } = mockSandboxBuilder();
     const { runner, calls } = codexRunner({ resultJson: extractionJson() });
     const adapter = createCaptureLlmAdapter(codexAdapterOptions({

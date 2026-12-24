@@ -18,8 +18,44 @@
 // bwrap is the hard control; codex's own sandbox flags are not relied on.
 // The legacy `-c sandbox_permissions=[]` override was removed: it was
 // already recorded as ineffective for blocking reads in the 2026-08-23
-// acceptance run, and codex >= 0.179 rejects the key outright
-// ("unknown configuration field"), exiting 1 before any model call.
+// acceptance run, and codex >= 0.175 rejects the key outright
+// ("unknown configuration field"), exiting 1 before any model call
+// (0.174 still accepted it; matrix re-run 2026-12-25 on 0.150–0.180).
+//
+// Codex settings (2026-12-25): no `-c/--config` overrides are passed. `-c`
+// is marked deprecated since 0.175 and exits 1 on any key a version drops;
+// the dedicated `--web-search`/`--effort` flags exist only from 0.180 (older
+// versions exit 2 on them). Instead the disposable CODEX_HOME gets its own
+// config.toml (web_search = "disabled", optional model_reasoning_effort) —
+// read by every version tested, 0.150 through 0.180 — and codex runs with
+// `--strict-config` so an unknown/renamed key fails loudly (exit 1, then
+// fallback provider) instead of being silently ignored. That requires NOT
+// passing `--ignore-user-config`; it is safe because inside bwrap the
+// staged file is the only codex config FILE: HOME and CODEX_HOME are
+// disposable dirs, and /etc/codex, /home, ~/.codex and any `.codex/` are
+// not mounted (verified by searching the sandbox fs). This rests on a
+// precondition the caller owns: hostCwd is a fresh, empty, untrusted dir
+// per call. codex also reads instructions from cwd (an AGENTS.md there is
+// read, before and after this change), and a trusted project's
+// `.codex/config.toml` in cwd is loaded too (confirmed with a staged
+// `[projects."/sandbox-cwd"] trust_level = "trusted"` control). Untrusted
+// transcript text reaches codex only via stdin and cannot write into cwd.
+// The builder does not assert this precondition.
+// No mcp_servers are written, so no MCP server process starts (process
+// tree checked on 0.170/0.174/0.175/0.180). Note: in one 0.180 run a canary
+// server defined in config.toml still started with `-c mcp_servers={}`
+// passed, so that override was not what kept the user's servers out; the
+// control was `--ignore-user-config`, now replaced by "no user config is
+// reachable inside bwrap".
+//
+// `--disable apps` (2026-12-25 hardening): with the `apps` feature on,
+// codex offers the model ChatGPT connector tools (`mcp__codex_apps__*`,
+// e.g. Outlook email, SharePoint, Teams, GitHub) from the user's ChatGPT
+// account. They are not MCP servers from config, so `mcp_servers={}` never
+// covered them; until now they were unusable only because every tool call
+// goes through the unmounted code-mode host. A transcript prompt injection
+// plus a non-code_mode_only model (or a mounted host) would have reached
+// the user's mail. Disabling the feature removes them from the tool list.
 //
 // Security invariants:
 //   1. No host secret files are readable inside the sandbox.
@@ -30,6 +66,14 @@
 //   6. All caller-supplied paths are resolved and validated against
 //      their expected roots before use in bwrap arguments.
 //   7. Model string is validated against a strict character allowlist.
+//   8. The staged config.toml is the only codex config file in the
+//      sandbox, provided hostCwd is a fresh, empty, untrusted dir (a
+//      trusted cwd's `.codex/config.toml` and a cwd AGENTS.md would also
+//      be read); it never contains mcp_servers, never marks any project
+//      trusted, its effort value is
+//      allowlist-validated (it is interpolated into TOML), and it shares
+//      the auth.json copy's 0600 mode and lifetime.
+//   9. The `apps` feature (ChatGPT connector tools) is disabled.
 //
 // Key discovery from empirical testing:
 //   - codex native binary is musl-static — no ldd deps needed.
@@ -54,7 +98,9 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { join, resolve as pathResolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -151,9 +197,10 @@ export interface CodexSandboxOptions {
   /** Model string to pass to --model. */
   model: string;
   /**
-   * Optional reasoning effort passed as `-c model_reasoning_effort=<value>`.
-   * Needed because `--ignore-user-config` drops ~/.codex/config.toml, so the
-   * user's default effort never reaches the sandboxed codex.
+   * Optional reasoning effort, written as `model_reasoning_effort` into the
+   * staged config.toml. The sandboxed codex never sees ~/.codex/config.toml,
+   * so the user's default effort would not otherwise reach it. Validated
+   * against CODEX_REASONING_EFFORTS at runtime (it is interpolated into TOML).
    */
   reasoningEffort?: CodexReasoningEffort;
   /** Timeout in milliseconds (for the caller to enforce externally). */
@@ -256,6 +303,22 @@ function validateModel(model: string): void {
   }
 }
 
+/**
+ * Write the sandbox's only codex config file into the disposable CODEX_HOME:
+ * web search off and, when given, the reasoning effort. No mcp_servers are
+ * written, so codex starts no MCP server. Written to a .tmp file (0600,
+ * exclusive create) and renamed into place, matching the auth.json copy's
+ * mode; it is removed with the rest of the disposable dir by cleanup().
+ */
+function writeStagedConfig(codexHomeDir: string, effort: CodexReasoningEffort | undefined): void {
+  const lines = ['web_search = "disabled"'];
+  if (effort !== undefined) lines.push(`model_reasoning_effort = "${effort}"`);
+  const finalPath = join(codexHomeDir, 'config.toml');
+  const tmpPath = `${finalPath}.tmp`;
+  writeFileSync(tmpPath, `${lines.join('\n')}\n`, { mode: 0o600, flag: 'wx' });
+  renameSync(tmpPath, finalPath);
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -279,6 +342,11 @@ export function buildCodexSandboxCommand(opts: CodexSandboxOptions): CodexSandbo
   // Validate inputs (before any filesystem side effects)
   // -----------------------------------------------------------------------
   validateModel(opts.model);
+  if (opts.reasoningEffort !== undefined && !isCodexReasoningEffort(opts.reasoningEffort)) {
+    throw new Error(
+      `Invalid reasoning effort: "${String(opts.reasoningEffort)}" (expected one of ${CODEX_REASONING_EFFORTS.join('|')})`,
+    );
+  }
 
   // stagingRoot: must be absolute, must not be /tmp
   if (!opts.stagingRoot.startsWith('/')) {
@@ -314,11 +382,25 @@ export function buildCodexSandboxCommand(opts: CodexSandboxOptions): CodexSandbo
   const disposableCodexHome = join(disposableDir, 'codex-home');
   const disposableHomeDir = join(disposableDir, 'home');
 
-  mkdirSync(disposableCodexHome, { recursive: true, mode: 0o700 });
-  mkdirSync(disposableHomeDir, { recursive: true, mode: 0o700 });
-  copyFileSync(hostAuthJson, join(disposableCodexHome, 'auth.json'));
-  // Ensure 0600 on the copy
-  chmodSync(join(disposableCodexHome, 'auth.json'), 0o600);
+  // No command (and so no cleanup()) is returned if any step below throws,
+  // so remove the half-built dir here instead of leaving the auth.json copy
+  // for the 60-minute orphan sweep. A failed removal must not mask the
+  // original error.
+  try {
+    mkdirSync(disposableCodexHome, { recursive: true, mode: 0o700 });
+    mkdirSync(disposableHomeDir, { recursive: true, mode: 0o700 });
+    copyFileSync(hostAuthJson, join(disposableCodexHome, 'auth.json'));
+    // Ensure 0600 on the copy
+    chmodSync(join(disposableCodexHome, 'auth.json'), 0o600);
+    writeStagedConfig(disposableCodexHome, opts.reasoningEffort);
+  } catch (error) {
+    try {
+      rmSync(disposableDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort; sweepOrphanedSandboxStaging() remains the backstop.
+    }
+    throw error;
+  }
 
   // -----------------------------------------------------------------------
   // Build bwrap arguments
@@ -411,11 +493,12 @@ export function buildCodexSandboxCommand(opts: CodexSandboxOptions): CodexSandbo
     '--model', opts.model,
     '--ephemeral',
     '--skip-git-repo-check',
-    '--ignore-user-config',
+    // Settings come from the staged config.toml (see writeStagedConfig), so
+    // --ignore-user-config must NOT be passed. --strict-config turns an
+    // unknown/renamed key into exit 1 instead of a silent no-op.
+    '--strict-config',
+    '--disable', 'apps',
     '-s', 'read-only',
-    '-c', 'mcp_servers={}',
-    '-c', 'web_search="disabled"',
-    ...(opts.reasoningEffort ? ['-c', `model_reasoning_effort="${opts.reasoningEffort}"`] : []),
     '-C', SANDBOX_CWD,
     '--output-schema', join(SANDBOX_OUT, 'schema.json'),
     '-o', join(SANDBOX_OUT, 'result.json'),

@@ -4,17 +4,42 @@
 // model string validation. These tests do NOT require bwrap or codex CLI
 // and run ungated (no CC_SANDBOX_IT needed).
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+// Fault injection for the staged-config write. Pass-through unless a test
+// sets `failStagedConfigWrite`, so fixtures keep using the real fs.
+const fsFault = vi.hoisted(() => ({ failStagedConfigWrite: false }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    writeFileSync: ((...args: Parameters<typeof actual.writeFileSync>) => {
+      if (fsFault.failStagedConfigWrite && String(args[0]).endsWith('config.toml.tmp')) {
+        throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' });
+      }
+      return actual.writeFileSync(...args);
+    }) as typeof actual.writeFileSync,
+  };
+});
 import {
   mkdirSync,
   writeFileSync,
   existsSync,
+  readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
   utimesSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { sweepOrphanedSandboxStaging, isCodexReasoningEffort, CODEX_REASONING_EFFORTS, _testing } from '../../src/services/codex-sandbox.js';
+import {
+  sweepOrphanedSandboxStaging,
+  isCodexReasoningEffort,
+  CODEX_REASONING_EFFORTS,
+  _testing,
+  type CodexReasoningEffort,
+} from '../../src/services/codex-sandbox.js';
 
 const { validateModel, validatePath, MODEL_PATTERN, UUID_PATTERN } = _testing;
 
@@ -34,6 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fsFault.failStagedConfigWrite = false;
   try {
     rmSync(testRoot, { recursive: true, force: true });
   } catch { /* best-effort */ }
@@ -316,7 +342,18 @@ describe('isCodexReasoningEffort', () => {
 
 // buildCodexSandboxCommand hard-requires /usr/bin/bwrap to be readable.
 describe.skipIf(!existsSync('/usr/bin/bwrap'))('codex exec argv', () => {
-  async function buildWithFixture(): Promise<string[]> {
+  interface Built {
+    codexArgs: string[];
+    /** Host path of the disposable CODEX_HOME copy (bound to /sandbox-codex-home). */
+    codexHomeCopy: string;
+    /** config.toml content and mode, read before cleanup (null when absent). */
+    config: { text: string; mode: number } | null;
+    /** Entries of the disposable CODEX_HOME, read before cleanup. */
+    homeEntries: string[];
+    cleanup(): Promise<void>;
+  }
+
+  async function buildWithFixture(reasoningEffort?: string): Promise<Built> {
     const { buildCodexSandboxCommand } = await import('../../src/services/codex-sandbox.js');
     const pkgRoot = join(testRoot, 'pkg');
     const nativeBin = join(pkgRoot, _testing.CODEX_NATIVE_BINARY_SUBPATH);
@@ -333,30 +370,112 @@ describe.skipIf(!existsSync('/usr/bin/bwrap'))('codex exec argv', () => {
       hostOutputDir: join(testRoot, 'out'),
       hostCwd: join(testRoot, 'cwd'),
       model: 'gpt-5.6-luna',
-      reasoningEffort: 'high',
+      reasoningEffort: reasoningEffort as CodexReasoningEffort | undefined,
       timeoutMs: 30000,
       stagingRoot: join(testRoot, 'staging'),
     });
-    await cmd.cleanup();
-    return cmd.args.slice(cmd.args.indexOf('--') + 1);
+    const codexHomeCopy = cmd.args[cmd.args.indexOf('/sandbox-codex-home') - 1];
+    const configPath = join(codexHomeCopy, 'config.toml');
+    const config = existsSync(configPath)
+      ? { text: readFileSync(configPath, 'utf-8'), mode: statSync(configPath).mode & 0o777 }
+      : null;
+    return {
+      codexArgs: cmd.args.slice(cmd.args.indexOf('--') + 1),
+      codexHomeCopy,
+      config,
+      homeEntries: readdirSync(codexHomeCopy).sort(),
+      cleanup: () => cmd.cleanup(),
+    };
   }
 
-  // Regression: codex >= 0.179 rejects `-c sandbox_permissions=[]` with
+  // Regression: codex >= 0.175 rejects `-c sandbox_permissions=[]` with
   // "unknown configuration field" and exits 1 before any model call.
   it('does not pass the removed sandbox_permissions override', async () => {
-    const codexArgs = await buildWithFixture();
-    expect(codexArgs.some((a) => a.includes('sandbox_permissions'))).toBe(false);
+    const b = await buildWithFixture('high');
+    await b.cleanup();
+    expect(b.codexArgs.some((a) => a.includes('sandbox_permissions'))).toBe(false);
   });
 
-  it('keeps the remaining -c overrides and read-only mode', async () => {
-    const codexArgs = await buildWithFixture();
-    for (const override of ['mcp_servers={}', 'web_search="disabled"', 'model_reasoning_effort="high"']) {
-      const i = codexArgs.indexOf(override);
-      expect(i, override).toBeGreaterThan(0);
-      expect(codexArgs[i - 1]).toBe('-c');
-    }
-    const s = codexArgs.indexOf('-s');
-    expect(codexArgs[s + 1]).toBe('read-only');
-    expect(codexArgs).not.toContain('--ignore-rules');
+  // `-c/--config` is deprecated since codex 0.175 and an unknown key exits 1;
+  // the dedicated --web-search/--effort flags only exist from 0.180. Settings
+  // therefore go into a staged config.toml, which every version reads.
+  it.each([undefined, ...CODEX_REASONING_EFFORTS])(
+    'passes no -c/--config override at all (effort=%s)',
+    async (effort) => {
+      const b = await buildWithFixture(effort);
+      await b.cleanup();
+      expect(b.codexArgs).not.toContain('-c');
+      expect(b.codexArgs).not.toContain('--config');
+      expect(b.codexArgs).not.toContain('--effort');
+      expect(b.codexArgs).not.toContain('--web-search');
+    },
+  );
+
+  it('reads only the staged config.toml, strictly (no --ignore-user-config)', async () => {
+    const b = await buildWithFixture('high');
+    await b.cleanup();
+    expect(b.codexArgs).not.toContain('--ignore-user-config');
+    expect(b.codexArgs).toContain('--strict-config');
+  });
+
+  // Hardening: the `apps` feature exposes ChatGPT connector tools
+  // (mcp__codex_apps__*) that `mcp_servers={}` never covered.
+  it('disables the apps feature (ChatGPT connector tools)', async () => {
+    const b = await buildWithFixture('high');
+    await b.cleanup();
+    const i = b.codexArgs.indexOf('--disable');
+    expect(i).toBeGreaterThan(0);
+    expect(b.codexArgs[i + 1]).toBe('apps');
+  });
+
+  it.each([undefined, ...CODEX_REASONING_EFFORTS])(
+    'stages config.toml with web search off and the effort setting (effort=%s)',
+    async (effort) => {
+      const b = await buildWithFixture(effort);
+      await b.cleanup();
+      expect(b.config).not.toBeNull();
+      const lines = b.config!.text.trim().split('\n').sort();
+      const expected = ['web_search = "disabled"'];
+      if (effort) expected.push(`model_reasoning_effort = "${effort}"`);
+      expect(lines).toEqual(expected.sort());
+      expect(b.config!.text).not.toContain('mcp_servers');
+      expect(b.config!.mode).toBe(0o600);
+    },
+  );
+
+  it('leaves only auth.json and config.toml in the disposable CODEX_HOME (no .tmp)', async () => {
+    const b = await buildWithFixture('high');
+    await b.cleanup();
+    expect(b.homeEntries).toEqual(['auth.json', 'config.toml']);
+  });
+
+  it('cleanup removes the staged config.toml with the auth.json copy', async () => {
+    const b = await buildWithFixture('high');
+    expect(existsSync(join(b.codexHomeCopy, 'config.toml'))).toBe(true);
+    await b.cleanup();
+    expect(existsSync(b.codexHomeCopy)).toBe(false);
+  });
+
+  // The effort value is written into TOML, so an unvalidated string could
+  // inject keys (e.g. an mcp_servers entry). Reject it before any staging.
+  it('rejects an unknown reasoning effort before creating any staging dir', async () => {
+    await expect(buildWithFixture('high"\nmcp_servers.x.command = "sh')).rejects.toThrow(/reasoning effort/i);
+    expect(readdirSync(join(testRoot, 'staging'))).toEqual([]);
+  });
+
+  // A failure after the auth.json copy exists must not leave that copy
+  // behind: no command is returned, so the caller's cleanup() never runs.
+  it('removes the disposable dir (auth.json copy) when staging the config fails', async () => {
+    fsFault.failStagedConfigWrite = true;
+    await expect(buildWithFixture('high')).rejects.toThrow(/ENOSPC/);
+    expect(readdirSync(join(testRoot, 'staging'))).toEqual([]);
+  });
+
+  it('keeps read-only mode and never passes --ignore-rules', async () => {
+    const b = await buildWithFixture('high');
+    await b.cleanup();
+    const s = b.codexArgs.indexOf('-s');
+    expect(b.codexArgs[s + 1]).toBe('read-only');
+    expect(b.codexArgs).not.toContain('--ignore-rules');
   });
 });

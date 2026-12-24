@@ -277,7 +277,7 @@ interface SearchResultEnvelope<T = MemoryIndexResult> {
 - `CC_MEMORY_INJECT_RECENT=off` 預設。
 - ~~併用期兩週內只 capture，不注入。~~ （2026-08-23 後記：併用期／筆數門檻降為 advisory（參考用），上線改依 `memory-ops-cutover.md` §9 canary 制。）
 - 注入內容加 metadata marker（標記）`source=cc-memory-inject`；worker 看到該 marker 直接排除。
-- **遞迴 capture 斷路器**（2026-07-07 claude-cli provider 連帶補強；2026-08-23 codex-cli 雙層強化）：worker spawn 的子程序帶 `CC_MEMORY_CAPTURE_CHILD=1` env，兩支 capture hook 開頭偵測到即 exit 0——抽取 session 自身不得再進 spool。codex-cli 子程序另以 bwrap（bubblewrap 沙箱）+ execpolicy（執行策略）兩層防護、`--ignore-user-config` 不載使用者設定，雙重確保遞迴斷路；claude-cli 子程序仍帶 `--strict-mcp-config` 不載使用者 MCP servers。
+- **遞迴 capture 斷路器**（2026-07-07 claude-cli provider 連帶補強；2026-08-23 codex-cli 雙層強化）：worker spawn 的子程序帶 `CC_MEMORY_CAPTURE_CHILD=1` env，兩支 capture hook 開頭偵測到即 exit 0——抽取 session 自身不得再進 spool。codex-cli 子程序另以 bwrap（bubblewrap 沙箱）+ execpolicy（執行策略）兩層防護、沙箱內唯一的 codex 設定檔是拋棄式 CODEX_HOME 裡自己寫的 config.toml（設定檔），不載使用者設定；前提是工作目錄每次都是全新、空的、未受信任的資料夾（cwd 裡的 AGENTS.md、受信任專案的 `.codex/config.toml` 也會被 codex 讀）（2026-12-25 起取代 `--ignore-user-config`，見 `sandbox-acceptance-2026-08-23.md` §12），雙重確保遞迴斷路；claude-cli 子程序仍帶 `--strict-mcp-config` 不載使用者 MCP servers。
 - token budget 預設 3,000（估算值），量的是實際注入的整段文字（含標頭、不可信資料提示與觀察標題；observation ids 從不注入，不計）；超過先丟最舊的觀察標題，標題丟光仍超過才丟最舊列（留到 3 列為止），再把摘要縮到 120 字元，仍超過才繼續丟列。
 - 2026-12-05 改版：預設 6 列、每列摘要最多 300 字元（原 20 列／120 字元，上線時實際被壓到 60 字元）；本專案 active observation 少於 10 筆的短對話不列（在資料庫裡篩，不限最近幾場），整個專案都沒有達標的才退回不過濾。
 - 2026-12-05 再調（使用者拍板，補到接近 claude-mem 的開場量）：預設 10 列、budget 3,000；rollup 列之後附本專案最近 30 筆 active observation 的標題（時間到分鐘／類型／標題，壓成單行、單筆最多 80 字元，不含 narrative）。取的是「專案最近 30 筆」，不分 session，單一長對話可能佔掉大部分名額。沒有 rollup 列時整段不注入，標題也不附。
